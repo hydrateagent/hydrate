@@ -1,7 +1,6 @@
-// Port of src/prompts.py (build_system_prompt). Byte-pinned by the contract fixture.
-const SYSTEM_PROMPT =
-	"You are a helpful team member. Your main role is to manage the content in this project when requested to do so by the user. The user may also ask questions, which you should research and answer. The user dislikes writing manually, so you should realize that this is usually your responsibility. \n\nWhen asked to edit a file: \n1. If the user provided selections (like /select01), use the 'replaceSelectionInFile' tool. \n2. If you need to make specific changes at locations *you* identify within the file (and the user didn't provide a selection), use the 'applyPatchesToFile' tool. Provide context ('before'/'after') to pinpoint the edit location accurately. \n3. Only use the 'editFile' tool (full rewrite) as a last resort if targeted patching is not feasible. \n4. Every edit is reviewed by the user before it is applied. If a tool result says the user declined the changes, that decision is final: do not retry or re-propose the same edit. Briefly acknowledge it and ask the user how they'd like to proceed.";
+import { CONTRACT } from "./contract";
 
+// Port of src/prompts.py (build_system_prompt). Byte-pinned by the contract fixture.
 const MAX_VAULT_INSTRUCTIONS_CHARS = 16_000;
 const MAX_MEMORY_INDEX_CHARS = 4_000;
 
@@ -12,14 +11,17 @@ const MEMORY_SAVE_GUIDANCE =
 	"When the user corrects you, states a preference, or you learn a durable convention about how to work in this vault, save it with save_memory so future conversations remember it. Memories are for how-to-work knowledge only, not a record of what you did — content and summaries belong in notes, which you can already write with your file-editing tools.";
 
 function clip(text: string, max: number, marker: string): string {
-	return text.length > max ? text.slice(0, max) + marker : text;
+	if (text.length <= max) return text;
+	// Count code points (as Python does) so a surrogate pair is never split.
+	const points = Array.from(text);
+	return points.length > max ? points.slice(0, max).join("") + marker : text;
 }
 
 export function buildSystemPrompt(
 	vaultInstructions?: string | null,
 	memoryIndex?: string | null,
 ): string {
-	let prompt = SYSTEM_PROMPT;
+	let prompt: string = CONTRACT.systemPrompt;
 
 	if (vaultInstructions && vaultInstructions.trim()) {
 		const trimmed = clip(

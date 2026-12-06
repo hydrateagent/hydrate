@@ -14,6 +14,7 @@ type JsonObject = Record<string, unknown>;
 const isPlainObject = (v: unknown): v is JsonObject =>
 	typeof v === "object" && v !== null && !Array.isArray(v);
 
+// Contract/MCP schemas are plain JSON; jsonSchema() wants the narrower JSONSchema7 type.
 const toSchema = (s: unknown) => jsonSchema(s as Parameters<typeof jsonSchema>[0]);
 
 const EMPTY_SCHEMA = (): JsonObject => ({ type: "object", properties: {} });
