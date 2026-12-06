@@ -23,4 +23,10 @@ describe("backend contract fixture", () => {
 			"Tool execution cancelled by user."
 		);
 	});
+
+	it("keeps the tool-result truncation suffix as a template", () => {
+		const suffix = CONTRACT.notices.toolResultTruncatedSuffix;
+		expect(suffix).toContain("{length}");
+		expect(suffix).toContain("{cap}");
+	});
 });

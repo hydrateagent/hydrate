@@ -333,7 +333,7 @@
     "clearedToolResult": "[Old tool result content cleared to save context space. Call the tool again if you need this content.]",
     "cancelledTool": "Tool execution cancelled by user.",
     "turnCap": "I've taken 50 tool steps in a row without finishing. Stopping here so you can review — say 'continue' to keep going.",
-    "toolResultTruncatedSuffix": "\n[Truncated server-side: result was 60001 chars; showing the first 60000.]"
+    "toolResultTruncatedSuffix": "\n[Truncated server-side: result was {length} chars; showing the first {cap}.]"
   },
   "imageTexts": {
     "toolPointer": "[Image {source} ({mime}) was loaded; it is shown in the next message.]",

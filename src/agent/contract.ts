@@ -32,4 +32,4 @@ export interface AgentContract {
 	configErrors: { openai: string; anthropic: string; google: string };
 }
 
-export const CONTRACT: AgentContract = contract as AgentContract;
+export const CONTRACT = contract satisfies AgentContract;
