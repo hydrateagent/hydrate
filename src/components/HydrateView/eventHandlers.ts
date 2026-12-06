@@ -1,8 +1,6 @@
 import { Notice, TFile } from "obsidian";
-import { httpRequest } from "../../utils/httpClient";
 import type { HydrateView } from "./hydrateView";
 import { RegistryEntry } from "../../types"; // Added import
-import { MCPToolSchemaWithMetadata } from "../../mcp/MCPServerManager";
 import {
 	addMessageToChat,
 	renderFilePills as renderDomFilePills,
@@ -23,12 +21,7 @@ import {
 	saveImageToVault,
 } from "./imageUtils";
 import { StoredImageAttachment } from "../../types";
-import {
-	buildChatPayload,
-	combineMessageContent,
-	formatFileInjection,
-} from "./chatPayload";
-import { resolveLimits } from "../../modelLimits";
+import { combineMessageContent, formatFileInjection } from "./chatPayload";
 
 // Define types for clarity if needed, e.g., for state or complex parameters
 
@@ -37,7 +30,8 @@ import { resolveLimits } from "../../modelLimits";
  * Also aborts any running request.
  */
 export const handleClear = (view: HydrateView): void => {
-	// Abort any running request
+	// Abort any running request; the session is dropped once the run settles.
+	void view.resetSession();
 	if (view.abortController) {
 		view.abortController.abort();
 		view.abortController = null;
@@ -579,18 +573,6 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 	);
 	// --- END: Apply diff for conditional send and user message ---
 
-	// Collect MCP tools from running servers
-	let mcpTools: MCPToolSchemaWithMetadata[] = [];
-	if (view.plugin.mcpManager) {
-		try {
-			mcpTools = view.plugin.mcpManager.getAllDiscoveredTools();
-		} catch (error) {
-			devLog.warn("[handleSend] Error collecting MCP tools:", error);
-		}
-	} else {
-		devLog.warn("[handleSend] No MCP Manager found!");
-	}
-
 	let vaultInstructions: string | undefined;
 	if (view.plugin.settings.enableVaultInstructions) {
 		vaultInstructions = await readVaultInstructions(view.app);
@@ -617,43 +599,30 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 		memoryIndex = mem?.index ?? "(no memories saved yet)";
 	}
 
-	const selectedModel = view.plugin.getSelectedModel();
-	const resolvedTokenLimits = resolveLimits(
-		selectedModel,
-		view.plugin.settings.modelTokenLimits[selectedModel],
-	);
-
-	const payload = buildChatPayload({
-		message: combinedPayload, // Use the carefully constructed combinedPayload
-		conversationId: view.conversationId,
-		model: selectedModel,
-		mcpTools, // Include MCP tools in the request
-		maxInputTokens: resolvedTokenLimits.input,
-		maxOutputTokens: resolvedTokenLimits.output,
-		images:
-			view.attachedImages.length > 0
-				? view.attachedImages.map((img) => ({
-						data: img.data,
-						mime_type: img.mimeType,
-					}))
-				: undefined,
-		vaultInstructions,
-		memoryIndex,
-	});
-
-	// --- END: Apply diff debug log for payload ---
+	const images =
+		view.attachedImages.length > 0
+			? view.attachedImages.map((img) => ({
+					data: img.data,
+					mimeType: img.mimeType,
+				}))
+			: undefined;
 
 	setDomTextContent(view, "");
 	setDomSuggestions(view, []);
 
 	try {
-		await view.callBackend("/chat", payload);
+		await view.runAgent({
+			text: combinedPayload,
+			images,
+			vaultInstructions,
+			memoryIndex,
+		});
 	} catch (error: unknown) {
 		devLog.error("Error sending message:", error);
 		const errorMessage =
 			error instanceof Error
 				? error.message
-				: "Failed to connect to backend";
+				: "Failed to reach the model provider";
 		addMessageToChat(view, "system", `Error: ${errorMessage}`, true);
 		setDomLoadingState(view, false);
 	} finally {
@@ -668,7 +637,8 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 };
 
 /**
- * Stops the current backend request.
+ * Stops the current agent run. The session persists what it has and the
+ * run ends with an AbortError, which runAgent does not report again.
  */
 export const handleStop = async (view: HydrateView): Promise<void> => {
 	if (!view.isLoading || !view.abortController) {
@@ -677,7 +647,6 @@ export const handleStop = async (view: HydrateView): Promise<void> => {
 	}
 
 	devLog.debug("Hydrate: Stop requested. Aborting current request...");
-	const currentConversationId = view.conversationId; // Capture ID before clearing
 
 	// Abort the frontend fetch request immediately
 	view.abortController.abort();
@@ -688,55 +657,6 @@ export const handleStop = async (view: HydrateView): Promise<void> => {
 
 	// Inform the user
 	addMessageToChat(view, "system", "Request stopped by user.");
-
-	// If we have a conversation ID, tell the backend to stop too
-	if (currentConversationId) {
-		const stopUrl = `${view.plugin.getBackendUrl()}/stop/${currentConversationId}`;
-		const apiKey = view.plugin.settings.apiKey;
-
-		if (!apiKey) {
-			devLog.error("Hydrate: Cannot send stop signal, API Key missing.");
-			// No need to add another chat message, already indicated stop locally
-			return;
-		}
-
-		try {
-			// Send a quick POST request to the /stop endpoint
-			// Use httpRequest utility that handles localhost vs production
-			const stopResponse = await httpRequest(stopUrl, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					"X-API-Key": apiKey,
-				},
-				body: JSON.stringify({}), // Empty body, ID is in URL
-			});
-
-			if (!stopResponse.ok) {
-				const errorText = await stopResponse.text();
-				devLog.warn(
-					`Hydrate: Backend returned status ${stopResponse.status} on stop signal: ${errorText}`,
-				);
-				// Optionally notify user if backend stop failed, but might be noise
-			} else {
-				const responseData = await stopResponse.json();
-				devLog.debug(
-					"Hydrate: Backend acknowledged stop signal.",
-					responseData,
-				);
-			}
-		} catch (error) {
-			devLog.error(
-				"Hydrate: Error sending stop signal to backend:",
-				error,
-			);
-			// Optionally notify user of error sending stop signal
-		}
-	} else {
-		devLog.warn(
-			"Hydrate: No conversation ID found, cannot send stop signal to backend.",
-		);
-	}
 
 	// Ensure UI is fully reset (e.g., re-enable input if needed)
 	view.textInput.disabled = false;

@@ -7,8 +7,6 @@ import {
 	normalizePath,
 	MarkdownRenderer,
 } from "obsidian";
-import { httpRequest } from "../../utils/httpClient";
-import { readSseStream } from "../../utils/sseClient";
 import { createDebounce } from "../../utils/throttle";
 import HydratePlugin from "../../main"; // Corrected path to be relative to current dir
 // Only the result type is still used; the modal was superseded by the inline
@@ -24,11 +22,9 @@ import { partitionToolCalls, runNonEditToolCalls } from "./toolCallRunner";
 import { devLog } from "../../utils/logger";
 import { getErrorMessage } from "../../utils/errors";
 import { capToolResult } from "../../toolOutputLimits";
-import { MCPToolSchemaWithMetadata } from "../../mcp/MCPServerManager";
 import {
 	addMessageToChat,
 	createStreamingAgentMessage,
-	parseAgentContent,
 	renderFilePills, // Alias dom utils
 	setLoadingState, // Alias dom utils
 } from "./domUtils"; // Corrected path
@@ -42,17 +38,14 @@ import {
 	handleInputKeydown,
 } from "./eventHandlers"; // Corrected path
 import { ChatHistoryModal } from "./ChatHistoryModal";
-import type {
-	BackendToolCall,
-	BackendResponse,
-	ToolResult,
-} from "./backendTypes";
+import type { BackendToolCall, ToolResult } from "./backendTypes";
 import {
-	applyBackendResponse,
+	buildSessionHooks,
 	describeBackendError,
-	type BackendResponseHooks,
-} from "./backendResponse";
-import { resolveLimits } from "../../modelLimits";
+	legacyTurnsBefore,
+} from "./agentUi";
+import { AgentSession, type SessionDeps } from "../../agent/session";
+import { isAbortError } from "../../agent/llm/errors";
 
 export const HYDRATE_VIEW_TYPE = "hydrate-view";
 
@@ -74,7 +67,6 @@ export class HydrateView extends ItemView {
 	stopButton: HTMLButtonElement;
 	initialFilePathFromState: string | null = null;
 	wasInitiallyAttached: boolean = false;
-	// Removed currentRequestController as it seems handled within callBackend now
 	loadingIndicator: HTMLDivElement;
 	contextMeterEl: HTMLElement;
 
@@ -117,6 +109,14 @@ export class HydrateView extends ItemView {
 	// --- Current API Request Controller ---
 	abortController: AbortController | null = null; // For cancelling requests
 	// --- End Current API Request Controller ---
+
+	// --- Agent Session ---
+	// One session per view. A conversation id is never opened while a send on
+	// it is in flight: runAgent waits for the previous run to settle first.
+	private session: AgentSession | null = null;
+	// Settles (never rejects) when the latest runAgent call has finished.
+	private currentRun: Promise<void> | null = null;
+	// --- End Agent Session ---
 
 	// --- Chat History State ---
 	currentChatTurns: ChatTurn[] = []; // Track current conversation turns
@@ -454,101 +454,65 @@ export class HydrateView extends ItemView {
 		}
 	}
 
-	// --- Backend Communication ---
+	// --- Agent Session ---
 
-	async callBackend(endpoint: string, payload: Record<string, unknown>) {
-		// Cancel any existing request
-		if (this.abortController) {
-			this.abortController.abort();
-		}
+	private sessionDeps(): SessionDeps {
+		const plugin = this.plugin;
+		return {
+			store: plugin.conversationStore,
+			keys: () => ({
+				openai: plugin.settings.openaiApiKey ?? "",
+				anthropic: plugin.settings.anthropicApiKey ?? "",
+				google: plugin.settings.googleApiKey ?? "",
+			}),
+			modelId: () => plugin.getSelectedModel(),
+			limitOverrides: (modelId) => plugin.settings.modelTokenLimits[modelId],
+			mcpTools: () => {
+				if (!plugin.mcpManager) return [];
+				try {
+					return plugin.mcpManager.getAllDiscoveredTools();
+				} catch (error) {
+					devLog.warn("[runAgent] Error collecting MCP tools:", error);
+					return [];
+				}
+			},
+		};
+	}
 
-		// Create new abort controller for this request
-		this.abortController = new AbortController();
+	/**
+	 * Runs one user message through the agent session: model steps and tool
+	 * batches until the model stops calling tools. Errors are reported in the
+	 * chat; Stop (AbortError) is reported by handleStop.
+	 */
+	async runAgent(input: {
+		text: string;
+		images?: { data: string; mimeType: string }[];
+		vaultInstructions?: string;
+		memoryIndex?: string;
+	}): Promise<void> {
+		this.abortController?.abort();
+		const controller = new AbortController();
+		this.abortController = controller;
+		setLoadingState(this, true, "Agent is thinking");
 
-		// Update loading message based on endpoint
-		let loadingMessage = "Processing request";
-		if (endpoint === "/chat") {
-			loadingMessage = "Agent is thinking";
-		} else if (endpoint === "/tool_result") {
-			loadingMessage = "Working on the reply";
-		}
+		const legacyTurns = legacyTurnsBefore(this.currentChatTurns);
+		const previous = this.currentRun;
+		let settle!: () => void;
+		this.currentRun = new Promise<void>((resolve) => {
+			settle = resolve;
+		});
 
-		// Set loading state with appropriate message
-		setLoadingState(this, true, loadingMessage);
-
-		try {
-			// Prepare headers with authentication
-			const headers: Record<string, string> = {
-				"Content-Type": "application/json",
-				"X-API-Key": this.plugin.settings.apiKey, // Legacy API key for backward compatibility
-			};
-
-			// Add license key if available
-			if (this.plugin.settings.licenseKey) {
-				headers["X-License-Key"] = this.plugin.settings.licenseKey;
-			}
-
-			// Add user API keys
-			if (this.plugin.settings.openaiApiKey) {
-				headers["X-OpenAI-Key"] = this.plugin.settings.openaiApiKey;
-			}
-			if (this.plugin.settings.anthropicApiKey) {
-				headers["X-Anthropic-Key"] =
-					this.plugin.settings.anthropicApiKey;
-			}
-			if (this.plugin.settings.googleApiKey) {
-				// Note: X-Google-Key gets stripped by Cloud Run, so we use X-Gemini-Key
-				headers["X-Gemini-Key"] = this.plugin.settings.googleApiKey;
-			}
-
-			// Request SSE streaming; the server may decline and return today's
-			// plain JSON instead, which is handled below via contentType.
-			if (this.plugin.settings.enableStreaming) {
-				headers["Accept"] = "text/event-stream";
-			}
-
-			// Debug: log which API key headers are being sent
-			devLog.info(
-				`[callBackend] API key headers present: openai=${!!this.plugin.settings.openaiApiKey}, anthropic=${!!this.plugin.settings.anthropicApiKey}, google=${!!this.plugin.settings.googleApiKey}`
-			);
-
-			// Captured so async SSE callbacks can reliably tell whether THIS
-			// request was aborted, even after handleStop() nulls
-			// this.abortController out from under them.
-			const requestController = this.abortController;
-
-			// Use httpRequest utility that handles localhost vs production
-			const response = await httpRequest(
-				`${this.plugin.getBackendUrl()}${endpoint}`,
-				{
-					method: "POST",
-					headers,
-					body: JSON.stringify(payload),
-					signal: requestController?.signal,
+		const { hooks, discard } = buildSessionHooks(
+			{
+				createBubble: () => createStreamingAgentMessage(this),
+				renderAgentMessage: (text, thinking) =>
+					this.renderAgentMessage(text, thinking),
+				addAgentMessage: (text) => {
+					addMessageToChat(this, "agent", text);
+					return Promise.resolve();
 				},
-			);
-
-			if (!response.ok) {
-				const errorText = await response.text();
-				throw new Error(
-					`HTTP ${response.status}: ${errorText || "Unknown error"}`,
-				);
-			}
-
-			const hooks: BackendResponseHooks = {
-				setConversationId: (id) => {
-					this.conversationId = id;
-				},
-				onConversationRestarted: () => {
-					this.sentFileContentRegistry.clear();
-					this.appliedRuleIds.clear();
-					addMessageToChat(
-						this,
-						"system",
-						"The server no longer had this conversation (conversations expire after 24 hours of inactivity) and started a new one. Attached file contents will be re-sent with your next message.",
-						true,
-					);
-				},
+				setLoading: (message) => setLoadingState(this, true, message),
+				runTools: (calls) => this.processToolCalls(calls),
 				updateContextMeter: ({ text, warning }) => {
 					this.contextMeterEl.setText(text);
 					this.contextMeterEl.toggleClass(
@@ -557,252 +521,115 @@ export class HydrateView extends ItemView {
 					);
 					this.contextMeterEl.show();
 				},
-				addAgentMessage: async (message) => {
-					const { thinking, text } = parseAgentContent(message.content);
+			},
+			{
+				streaming: this.plugin.settings.enableStreaming,
+				signal: controller.signal,
+			},
+		);
 
-					// Build content with optional thinking section
-					if (thinking) {
-						const container = createDiv();
+		try {
+			// The previous run was aborted above; it persists before settling.
+			if (previous) await previous;
 
-						// Collapsible thinking section
-						const details = createEl("details");
-						details.className = "hydrate-thinking-section";
-						const summary = createEl("summary");
-						summary.className = "hydrate-thinking-summary";
-						summary.textContent = "Model thinking...";
-						details.appendChild(summary);
-						const thinkingContent = createDiv();
-						thinkingContent.className = "hydrate-thinking-content";
-						thinkingContent.textContent = thinking;
-						details.appendChild(thinkingContent);
-						container.appendChild(details);
-
-						// Main text content - render as markdown
-						const textDiv = createDiv();
-						await MarkdownRenderer.render(
-							this.plugin.app,
-							text,
-							textDiv,
-							"",
-							this,
-						);
-						container.appendChild(textDiv);
-
-						addMessageToChat(this, "agent", container, false, text);
-					} else {
-						addMessageToChat(this, "agent", text);
-					}
-				},
-				processToolCalls: (calls) => this.processToolCalls(calls),
-				setLoading: (loading) => {
-					// Reset abort controller after successful completion (no tool calls)
-					this.abortController = null;
-					setLoadingState(this, loading);
-				},
-			};
-
-			if (response.contentType.includes("text/event-stream") && response.body) {
-				await this.handleStreamingBackendResponse(
-					response.body,
-					hooks,
-					requestController,
+			if (!this.session) {
+				const session = await AgentSession.open(
+					this.sessionDeps(),
+					this.conversationId,
+					{
+						vaultInstructions: input.vaultInstructions,
+						memoryIndex: input.memoryIndex,
+						legacyTurns,
+					},
 				);
-			} else {
-				const responseData = (await response.json()) as BackendResponse;
-				await applyBackendResponse(responseData, hooks);
+				this.session = session;
+				this.conversationId = session.id;
+				if (session.wasCorrupt) {
+					new Notice(
+						"Hydrate could not read the saved conversation and started a new one.",
+					);
+				}
 			}
-		} catch (error: unknown) {
-			// Reset abort controller on error
-			this.abortController = null;
 
-			const isAbort = error instanceof Error && error.name === "AbortError";
-			if (!isAbort) {
-				devLog.error("Backend call failed:", error);
+			await this.session.send(
+				{ text: input.text, images: input.images },
+				hooks,
+				controller.signal,
+			);
+		} catch (error: unknown) {
+			discard();
+			if (!isAbortError(error)) {
+				devLog.error("Agent run failed:", error);
 				const errorMessage =
 					error instanceof Error ? error.message : "Unknown error";
-				new Notice(`Backend error: ${errorMessage}`);
+				new Notice(`Hydrate error: ${errorMessage}`);
+				addMessageToChat(this, "agent", describeBackendError(error));
 			}
-			addMessageToChat(this, "agent", describeBackendError(error));
-			setLoadingState(this, false);
+		} finally {
+			// A newer runAgent call owns the controller and loading state.
+			if (
+				this.abortController === controller ||
+				this.abortController === null
+			) {
+				this.abortController = null;
+				setLoadingState(this, false);
+			}
+			settle();
 		}
 	}
 
 	/**
-	 * Drains an SSE response body: streams `token` deltas into a lazily
-	 * created streaming message bubble (so tool-call-only turns never get an
-	 * empty bubble), then applies the terminal `done` payload through the
-	 * same `applyBackendResponse` path the plain-JSON response uses. When a
-	 * streaming bubble was created, `addAgentMessage` is swapped for a no-op
-	 * since `finalize()` already rendered the text and pushed the ChatTurn.
-	 *
-	 * The bubble is TRANSIENT until `finalize()` commits it. Any other
-	 * outcome tears it down instead (cancels the pending throttled render,
-	 * removes the element, pushes nothing to history), so the terminal
-	 * handling matches the non-streaming path exactly:
-	 * - a mid-stream `error` after tokens: `teardown()` before the error
-	 *   message is shown, so a failed request never leaves a partial answer
-	 *   behind (same as the non-streaming catch block).
-	 * - a `done` whose `tool_calls_prepared` is non-empty: token deltas and
-	 *   tool_calls can co-occur in one turn (model preamble before tool
-	 *   calls). `applyBackendResponse`'s mutually-exclusive if/else would
-	 *   suppress the streamed text in this case, so `teardown()` instead of
-	 *   `finalize()`, and `applyBackendResponse` runs with the ORIGINAL
-	 *   hooks - there's no agent message to double-render on the tool-call
-	 *   branch.
+	 * Aborts the current run, waits for it to settle (the session persists on
+	 * abort), then drops the session so the next message opens a new one.
 	 */
-	private async handleStreamingBackendResponse(
-		body: ReadableStream<Uint8Array>,
-		hooks: BackendResponseHooks,
-		requestController: AbortController | null,
-	): Promise<void> {
-		// Plain-`let` locals reassigned from inside these closures don't
-		// narrow correctly across the `await` below (TS treats them as
-		// permanently `null`/`never` past the guards); a mutable object
-		// sidesteps that by narrowing via property access instead.
-		const state: {
-			streamingMessage: ReturnType<
-				typeof createStreamingAgentMessage
-			> | null;
-			accumulatedText: string;
-			accumulatedThinking: string;
-			doneResponse: BackendResponse | null;
-		} = {
-			streamingMessage: null,
-			accumulatedText: "",
-			accumulatedThinking: "",
-			doneResponse: null,
-		};
-
-		await readSseStream(body, {
-			onToken: (text) => {
-				state.accumulatedText += text;
-				if (!state.streamingMessage) {
-					state.streamingMessage = createStreamingAgentMessage(this);
-				}
-				state.streamingMessage.update(state.accumulatedText);
-			},
-			onThinking: (text) => {
-				state.accumulatedThinking += text;
-				if (!state.streamingMessage) {
-					state.streamingMessage = createStreamingAgentMessage(this);
-				}
-				state.streamingMessage.updateThinking(
-					state.accumulatedThinking,
-				);
-			},
-			onDone: (resp) => {
-				state.doneResponse = resp as BackendResponse;
-			},
-			onError: (msg) => {
-				// Mirror the non-streaming catch block below exactly,
-				// including its AbortError special case: skip the noisy
-				// Notice/log when the user hit Stop. Check the CAPTURED
-				// controller, not this.abortController - handleStop() nulls
-				// that out synchronously before this async callback runs.
-				const wasAborted = requestController?.signal.aborted ?? false;
-				if (this.abortController === requestController) {
-					this.abortController = null;
-				}
-				const err = new Error(msg);
-				if (wasAborted) {
-					err.name = "AbortError";
-				} else {
-					devLog.error("Backend call failed:", msg);
-					new Notice(`Backend error: ${msg}`);
-				}
-				// Tear down the transient streaming bubble BEFORE showing the
-				// error: a failed request shows only the error, no partial
-				// answer left dangling, matching the non-streaming catch path.
-				if (state.streamingMessage) {
-					state.streamingMessage.teardown();
-				}
-				addMessageToChat(this, "agent", describeBackendError(err));
-				setLoadingState(this, false);
-			},
-		});
-
-		if (!state.doneResponse) {
-			// onError already handled UI for this case (sseClient guarantees
-			// onDone xor onError, or "Stream ended unexpectedly" onError).
-			return;
-		}
-
-		const hasToolCalls =
-			(state.doneResponse.tool_calls_prepared?.length ?? 0) > 0;
-
-		let effectiveHooks: BackendResponseHooks = hooks;
-
-		if (state.streamingMessage) {
-			const parsed = state.doneResponse.agent_message
-				? parseAgentContent(state.doneResponse.agent_message.content)
-				: null;
-			if (hasToolCalls) {
-				// Tool-call turns render no agent message (mutually exclusive
-				// if/else in applyBackendResponse), so the streamed preamble
-				// text is suppressed to match — but reasoning the user watched
-				// stream in is kept as a collapsed thinking section.
-				state.streamingMessage.commitThinkingOnly();
-			} else if (parsed?.thinking) {
-				// The reply carries a thinking block: only the original
-				// addAgentMessage hook renders the collapsible
-				// "Model thinking..." section — finalize() would silently
-				// drop it. Remove the transient bubble entirely and let the
-				// original hooks re-render thinking + text.
-				state.streamingMessage.teardown();
-			} else {
-				const finalText = parsed
-					? parsed.text
-					: state.accumulatedText;
-				state.streamingMessage.finalize(finalText);
-				effectiveHooks = { ...hooks, addAgentMessage: () => {} };
-			}
-		}
-
-		await applyBackendResponse(state.doneResponse, effectiveHooks);
+	async resetSession(): Promise<void> {
+		this.abortController?.abort();
+		const run = this.currentRun;
+		if (run) await run;
+		this.session = null;
 	}
 
-	private async sendToolResults(results: ToolResult[]) {
-		// Collect MCP tools from running servers
-		let mcpTools: MCPToolSchemaWithMetadata[] = [];
-		if (this.plugin.mcpManager) {
-			try {
-				mcpTools = this.plugin.mcpManager.getAllDiscoveredTools();
-			} catch (error) {
-				devLog.warn(
-					"Error collecting MCP tools for tool result:",
-					error,
-				);
-			}
+	/** Renders a finished agent reply, with a collapsed thinking section when present. */
+	private async renderAgentMessage(
+		text: string,
+		thinking: string,
+	): Promise<void> {
+		if (thinking) {
+			const container = createDiv();
+
+			// Collapsible thinking section
+			const details = createEl("details");
+			details.className = "hydrate-thinking-section";
+			const summary = createEl("summary");
+			summary.className = "hydrate-thinking-summary";
+			summary.textContent = "Model thinking...";
+			details.appendChild(summary);
+			const thinkingContent = createDiv();
+			thinkingContent.className = "hydrate-thinking-content";
+			thinkingContent.textContent = thinking;
+			details.appendChild(thinkingContent);
+			container.appendChild(details);
+
+			// Main text content - render as markdown
+			const textDiv = createDiv();
+			await MarkdownRenderer.render(
+				this.plugin.app,
+				text,
+				textDiv,
+				"",
+				this,
+			);
+			container.appendChild(textDiv);
+
+			addMessageToChat(this, "agent", container, false, text);
 		} else {
-			devLog.warn("[sendToolResults] No MCP Manager found!");
+			addMessageToChat(this, "agent", text);
 		}
-
-		const selectedModel = this.plugin.getSelectedModel();
-		const resolvedTokenLimits = resolveLimits(
-			selectedModel,
-			this.plugin.settings.modelTokenLimits[selectedModel],
-		);
-
-		const payload: {
-			tool_results: ToolResult[];
-			conversation_id: string | null;
-			mcp_tools: MCPToolSchemaWithMetadata[];
-			max_input_tokens: number;
-			max_output_tokens: number;
-		} = {
-			tool_results: results,
-			conversation_id: this.conversationId,
-			mcp_tools: mcpTools, // Include MCP tools in tool result request
-			max_input_tokens: resolvedTokenLimits.input,
-			max_output_tokens: resolvedTokenLimits.output,
-		};
-
-		await this.callBackend("/tool_result", payload);
 	}
 
 	private async processToolCalls(
 		toolCalls: BackendToolCall[],
-	): Promise<void> {
+	): Promise<ToolResult[]> {
 		// Add tool call indication to chat for each tool being called
 		for (const toolCall of toolCalls) {
 			const toolDisplayName = toolCall.mcp_info?.server_name
@@ -860,8 +687,7 @@ export class HydrateView extends ItemView {
 		);
 		results.push(...otherResults);
 
-		// Send all results back to backend
-		await this.sendToolResults(results);
+		return results;
 	}
 
 	private async reviewAndExecuteEdits(
@@ -1147,7 +973,7 @@ export class HydrateView extends ItemView {
 		}
 
 		// Clear the current chat
-		this.clearCurrentChat();
+		await this.clearCurrentChat();
 	}
 
 	/**
@@ -1227,8 +1053,8 @@ export class HydrateView extends ItemView {
 			await this.saveCurrentChat();
 		}
 
-		// Clear current chat
-		this.clearCurrentChat();
+		// Clear current chat (waits for an aborted run to settle)
+		await this.clearCurrentChat();
 
 		// Load the selected chat
 		this.currentChatId = chatHistory.id;
@@ -1256,7 +1082,10 @@ export class HydrateView extends ItemView {
 		this.contextMeterEl.removeClass("hydrate-context-meter--warning");
 	}
 
-	private clearCurrentChat(): void {
+	private async clearCurrentChat(): Promise<void> {
+		// Abort any run now; the session is dropped once it has settled.
+		const sessionReset = this.resetSession();
+
 		// Clear chat display
 		this.chatContainer.empty();
 
@@ -1284,6 +1113,8 @@ export class HydrateView extends ItemView {
 		// Clear suggestions
 		this.suggestedNotes = [];
 		this.renderSuggestionPills();
+
+		await sessionReset;
 	}
 
 	/**
@@ -1484,7 +1315,7 @@ export class HydrateView extends ItemView {
 		const importantWords =
 			/\b(implement|create|build|design|analyze|explain|configure|setup|install|debug|fix|optimize|improve|manage|handle|process|generate|develop|code|function|method|class|component|feature|system|application|service|tool|library|framework|api|database|file|project|workflow|automation|integration|testing|deployment|performance|security|authentication|authorization|validation|error|exception|logging|monitoring|documentation|tutorial|guide|example|pattern|best|practice|solution|approach|strategy|architecture|structure|organization|planning|requirement|specification|design|interface|user|experience|frontend|backend|server|client|browser|mobile|web|app|software|hardware|network|cloud|infrastructure|devops|ci|cd|git|repository|version|control|branch|merge|commit|pull|request|issue|bug|task|ticket|milestone|release|deploy|environment|staging|production|development|test|unit|integration|end|to|end|manual|automated|script|command|terminal|shell|bash|powershell|linux|windows|macos|docker|kubernetes|aws|azure|gcp|terraform|ansible|jenkins|github|gitlab|bitbucket|jira|confluence|slack|teams|email|notification|alert|dashboard|metrics|analytics|report|chart|graph|visualization|data|analysis|machine|learning|ai|artificial|intelligence|natural|language|processing|computer|vision|deep|learning|neural|network|algorithm|model|training|inference|prediction|classification|regression|clustering|recommendation|search|query|filter|sort|pagination|cache|session|cookie|token|jwt|oauth|saml|ldap|active|directory|role|permission|access|control|audit|compliance|gdpr|hipaa|sox|iso|pci|dss)\b/gi;
 
-		const matches = text.match(importantWords) || [];
+		const matches: string[] = text.match(importantWords) || [];
 		const topics = new Set<string>();
 
 		// Add individual important words
@@ -1495,7 +1326,7 @@ export class HydrateView extends ItemView {
 		});
 
 		// Extract noun phrases (simple pattern matching)
-		const nounPhrases =
+		const nounPhrases: string[] =
 			text.match(/\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b/g) || [];
 		nounPhrases.forEach((phrase) => {
 			if (phrase.length > 5 && phrase.length < 50) {

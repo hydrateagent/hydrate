@@ -18,6 +18,8 @@ import {
 	ChatHistory, // Added for chat history feature
 } from "./types"; // Corrected path
 import { ReactViewHost } from "./ReactViewHost"; // Corrected path
+import { ConversationStore } from "./agent/store";
+import { vaultConversationFiles } from "./agent/obsidian/vaultConversationFiles";
 import IssueBoardView from "./components/IssueBoardView"; // Corrected path
 import { HydrateSettingTab } from "./settings/HydrateSettingTab"; // Corrected path
 // Styles are now compiled into styles.css via hydrate-styles.css
@@ -150,6 +152,7 @@ export default class HydratePlugin extends Plugin {
 	isIndexing: boolean = false; // Flag to prevent concurrent indexing
 	mcpManager: MCPServerManager | null = null; // MCP Server Manager
 	viewLoader: ViewLoader | null = null; // Custom view loader
+	conversationStore: ConversationStore; // Agent conversations, one JSON file each
 
 	/**
 	 * Check if user has a pro license (any valid license key)
@@ -180,6 +183,10 @@ export default class HydratePlugin extends Plugin {
 		await this.loadSettings();
 		// Set developmentPath dynamically based on the actual config directory
 		this.settings.developmentPath = this.manifest.dir || "";
+		this.conversationStore = new ConversationStore(
+			vaultConversationFiles(this.app),
+			`${this.manifest.dir}/conversations`,
+		);
 
 		// --- Initialize Vector System (Only if embeddings are enabled) ---
 		// Don't initialize vector system for new users or when embeddings are disabled
@@ -1030,6 +1037,17 @@ export default class HydratePlugin extends Plugin {
 
 	async deleteChatHistory(id: string): Promise<void> {
 		if (!this.settings.chatHistories) return;
+
+		const conversationId = this.settings.chatHistories.find(
+			(chat) => chat.id === id,
+		)?.conversationId;
+		if (conversationId) {
+			try {
+				await this.conversationStore.delete(conversationId);
+			} catch (error) {
+				devLog.warn("Could not delete conversation file:", error);
+			}
+		}
 
 		this.settings.chatHistories = this.settings.chatHistories.filter(
 			(chat) => chat.id !== id,
