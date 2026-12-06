@@ -1,20 +1,13 @@
 // src/components/HydrateView/createViewHandler.ts
-import {
-	TFile,
-	MarkdownView,
-	requestUrl,
-	type RequestUrlResponse,
-} from "obsidian";
+import { TFile, MarkdownView } from "obsidian";
 import type { HydrateView } from "./hydrateView";
 import { addMessageToChat, setLoadingState } from "./domUtils";
 import { devLog } from "../../utils/logger";
 import { REACT_HOST_VIEW_TYPE } from "../../main";
 import { ReactViewHost } from "../../ReactViewHost";
-import { type ApiErrorBody } from "../../settings/licenseTypes";
-
-interface GenerateViewResponse {
-	content: string;
-}
+import { generateOnce } from "../../agent/oneShot";
+import { ConfigError } from "../../agent/llm/providers";
+import { classifyProviderError } from "../../agent/llm/errors";
 
 interface ScaffoldResponse {
 	viewName: string;
@@ -22,14 +15,30 @@ interface ScaffoldResponse {
 }
 
 /**
- * requestUrl exposes `.json` as a getter that throws when the body is not
- * JSON (a proxy's HTML error page, for example). Read it defensively.
+ * One-shot local model call for view generation. Provider and config errors
+ * are surfaced as `View generation failed: ...`.
  */
-function readJson<T>(res: RequestUrlResponse): T | undefined {
+async function generateViewText(
+	view: HydrateView,
+	system: string,
+	prompt: string,
+): Promise<string> {
+	const { settings } = view.plugin;
 	try {
-		return res.json as T;
-	} catch {
-		return undefined;
+		return await generateOnce({
+			modelId: view.plugin.getSelectedModel(),
+			keys: {
+				openai: settings.openaiApiKey ?? "",
+				anthropic: settings.anthropicApiKey ?? "",
+				google: settings.googleApiKey ?? "",
+			},
+			system,
+			prompt,
+		});
+	} catch (e) {
+		const message =
+			e instanceof ConfigError ? e.message : classifyProviderError(e).userMessage;
+		throw new Error(`View generation failed: ${message}`);
 	}
 }
 
@@ -309,23 +318,6 @@ async function generateScaffold(
 	view: HydrateView,
 	description: string
 ): Promise<ScaffoldResponse | null> {
-	const backendUrl = view.plugin.getBackendUrl();
-	const headers: Record<string, string> = {
-		"Content-Type": "application/json",
-	};
-
-	// Add license key if available
-	const licenseKey = view.plugin.settings.licenseKey;
-	if (licenseKey) {
-		headers["X-License-Key"] = licenseKey;
-	}
-
-	// Add API keys for BYOK
-	const settings = view.plugin.settings;
-	if (settings.openaiApiKey) headers["X-OpenAI-Key"] = settings.openaiApiKey;
-	if (settings.anthropicApiKey) headers["X-Anthropic-Key"] = settings.anthropicApiKey;
-	if (settings.googleApiKey) headers["X-Gemini-Key"] = settings.googleApiKey;
-
 	const userPrompt = `Generate a view name and sample markdown structure for the following user request:
 
 "${description}"
@@ -333,33 +325,18 @@ async function generateScaffold(
 Remember to return ONLY valid JSON with viewName and sampleMarkdown fields.`;
 
 	try {
-		const fetchResponse = await requestUrl({
-			url: `${backendUrl}/generate-view`,
-			method: "POST",
-			headers,
-			throw: false,
-			body: JSON.stringify({
-				system_prompt: SCAFFOLD_GENERATION_SYSTEM_PROMPT,
-				user_prompt: userPrompt,
-				model: view.plugin.settings.selectedModel,
-			}),
-		});
+		const content = await generateViewText(
+			view,
+			SCAFFOLD_GENERATION_SYSTEM_PROMPT,
+			userPrompt,
+		);
 
-		if (fetchResponse.status < 200 || fetchResponse.status >= 300) {
-			const errorData = readJson<ApiErrorBody>(fetchResponse);
-			throw new Error(
-				errorData?.detail ?? `Server error: ${fetchResponse.status}`,
-			);
-		}
-
-		const response = readJson<GenerateViewResponse>(fetchResponse);
-
-		if (!response || !response.content) {
+		if (!content) {
 			throw new Error("No response from scaffold generation");
 		}
 
 		// Parse the JSON response
-		let jsonContent = response.content.trim();
+		let jsonContent = content.trim();
 
 		// Remove markdown code fences if present
 		jsonContent = jsonContent
@@ -632,50 +609,17 @@ Generate a React component that:
 
 Return ONLY the JSX code, starting with "import React from 'react';".`;
 
-		// Call the backend to generate the view
-		const backendUrl = view.plugin.getBackendUrl();
-		const headers: Record<string, string> = {
-			"Content-Type": "application/json",
-		};
+		const generatedCodeRaw = await generateViewText(
+			view,
+			VIEW_GENERATION_SYSTEM_PROMPT,
+			userPrompt,
+		);
 
-		// Add license key if available
-		const licenseKey = view.plugin.settings.licenseKey;
-		if (licenseKey) {
-			headers["X-License-Key"] = licenseKey;
-		}
-
-		// Add API keys for BYOK
-		const settings = view.plugin.settings;
-		if (settings.openaiApiKey) headers["X-OpenAI-Key"] = settings.openaiApiKey;
-		if (settings.anthropicApiKey) headers["X-Anthropic-Key"] = settings.anthropicApiKey;
-		if (settings.googleApiKey) headers["X-Gemini-Key"] = settings.googleApiKey;
-
-		const fetchResponse = await requestUrl({
-			url: `${backendUrl}/generate-view`,
-			method: "POST",
-			headers,
-			throw: false,
-			body: JSON.stringify({
-				system_prompt: VIEW_GENERATION_SYSTEM_PROMPT,
-				user_prompt: userPrompt,
-				model: view.plugin.settings.selectedModel,
-			}),
-		});
-
-		if (fetchResponse.status < 200 || fetchResponse.status >= 300) {
-			const errorData = readJson<ApiErrorBody>(fetchResponse);
-			throw new Error(
-				errorData?.detail ?? `Server error: ${fetchResponse.status}`
-			);
-		}
-
-		const response = readJson<GenerateViewResponse>(fetchResponse);
-
-		if (!response || !response.content) {
+		if (!generatedCodeRaw) {
 			throw new Error("No response from view generation");
 		}
 
-		let generatedCode = response.content;
+		let generatedCode = generatedCodeRaw;
 
 		// Clean up the response - remove markdown code fences if present
 		generatedCode = generatedCode
@@ -862,50 +806,17 @@ ${fileContent}
 
 Update the component according to the user's feedback. Return ONLY the complete updated JSX code, starting with "import React from 'react';".`;
 
-		// Call the backend to update the view
-		const backendUrl = view.plugin.getBackendUrl();
-		const headers: Record<string, string> = {
-			"Content-Type": "application/json",
-		};
+		const updatedCodeRaw = await generateViewText(
+			view,
+			VIEW_GENERATION_SYSTEM_PROMPT,
+			userPrompt,
+		);
 
-		// Add license key if available
-		const licenseKey = view.plugin.settings.licenseKey;
-		if (licenseKey) {
-			headers["X-License-Key"] = licenseKey;
-		}
-
-		// Add API keys for BYOK
-		const settings = view.plugin.settings;
-		if (settings.openaiApiKey) headers["X-OpenAI-Key"] = settings.openaiApiKey;
-		if (settings.anthropicApiKey) headers["X-Anthropic-Key"] = settings.anthropicApiKey;
-		if (settings.googleApiKey) headers["X-Gemini-Key"] = settings.googleApiKey;
-
-		const fetchResponse = await requestUrl({
-			url: `${backendUrl}/generate-view`,
-			method: "POST",
-			headers,
-			throw: false,
-			body: JSON.stringify({
-				system_prompt: VIEW_GENERATION_SYSTEM_PROMPT,
-				user_prompt: userPrompt,
-				model: view.plugin.settings.selectedModel,
-			}),
-		});
-
-		if (fetchResponse.status < 200 || fetchResponse.status >= 300) {
-			const errorData = readJson<ApiErrorBody>(fetchResponse);
-			throw new Error(
-				errorData?.detail ?? `Server error: ${fetchResponse.status}`
-			);
-		}
-
-		const response = readJson<GenerateViewResponse>(fetchResponse);
-
-		if (!response || !response.content) {
+		if (!updatedCodeRaw) {
 			throw new Error("No response from view generation");
 		}
 
-		let updatedCode = response.content;
+		let updatedCode = updatedCodeRaw;
 		updatedCode = updatedCode
 			.replace(/^```(?:jsx|javascript|tsx|typescript)?\n?/i, "")
 			.replace(/\n?```$/i, "")
