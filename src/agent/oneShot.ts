@@ -21,6 +21,9 @@ export async function generateOnce(opts: {
 		abortSignal: opts.signal,
 		maxRetries: 2,
 	});
+	if (result.finishReason === "length") {
+		throw new Error("Output limit reached before the view was complete.");
+	}
 	return result.content
 		.filter((p) => p.type === "text")
 		.map((p) => p.text)

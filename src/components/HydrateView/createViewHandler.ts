@@ -16,7 +16,7 @@ interface ScaffoldResponse {
 
 /**
  * One-shot local model call for view generation. Provider and config errors
- * are surfaced as `View generation failed: ...`.
+ * are rethrown with a user-facing message; callers add their own prefix.
  */
 async function generateViewText(
 	view: HydrateView,
@@ -38,7 +38,7 @@ async function generateViewText(
 	} catch (e) {
 		const message =
 			e instanceof ConfigError ? e.message : classifyProviderError(e).userMessage;
-		throw new Error(`View generation failed: ${message}`);
+		throw new Error(message);
 	}
 }
 
@@ -316,7 +316,8 @@ function needsScaffolding(content: string): boolean {
  */
 async function generateScaffold(
 	view: HydrateView,
-	description: string
+	description: string,
+	onError?: (message: string) => void
 ): Promise<ScaffoldResponse | null> {
 	const userPrompt = `Generate a view name and sample markdown structure for the following user request:
 
@@ -353,6 +354,7 @@ Remember to return ONLY valid JSON with viewName and sampleMarkdown fields.`;
 		return scaffold;
 	} catch (error) {
 		devLog.error("Failed to generate scaffold:", error);
+		onError?.(error instanceof Error ? error.message : "Unknown error");
 		return null;
 	}
 }
@@ -505,14 +507,17 @@ export async function handleCreateView(
 			"Generating sample structure for your view..."
 		);
 
-		const scaffold = await generateScaffold(view, description);
+		let scaffoldError = "";
+		const scaffold = await generateScaffold(view, description, (m) => {
+			scaffoldError = m;
+		});
 
 		if (!scaffold) {
 			setLoadingState(view, false);
 			addMessageToChat(
 				view,
 				"system",
-				"Failed to generate view structure. Please try again or provide a sample markdown structure manually.",
+				`Failed to generate view structure${scaffoldError ? `: ${scaffoldError}` : ""}\n\nPlease try again or provide a sample markdown structure manually.`,
 				true
 			);
 			return true;

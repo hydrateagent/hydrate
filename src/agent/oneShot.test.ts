@@ -9,12 +9,12 @@ const usage = {
 	outputTokens: { total: 7, text: 7, reasoning: undefined },
 };
 
-function mockModel(content: unknown[]) {
+function mockModel(content: unknown[], finish = "stop") {
 	return new MockLanguageModelV4({
 		doGenerate: async () =>
 			({
 				content,
-				finishReason: { unified: "stop", raw: "stop" },
+				finishReason: { unified: finish, raw: finish },
 				usage,
 				warnings: [],
 			}) as never,
@@ -51,5 +51,12 @@ describe("generateOnce", () => {
 				prompt: "p",
 			}),
 		).rejects.toBeInstanceOf(ConfigError);
+	});
+
+	it("rejects when the output limit truncated the response", async () => {
+		const model = mockModel([{ type: "text", text: "import React" }], "length");
+		await expect(
+			generateOnce({ modelId: "gpt-6-luna", keys, system: "s", prompt: "p", getModel: () => model }),
+		).rejects.toThrow("Output limit reached before the view was complete.");
 	});
 });
