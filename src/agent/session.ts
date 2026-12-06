@@ -218,10 +218,7 @@ export class AgentSession {
 				return fail(classifyProviderError(e).userMessage);
 			}
 
-			// Our tools have no execute, so any tool message here is the SDK's own error-text
-			// result for an invalid call (unparsable input). Drop it: the dispatcher answers
-			// every call, and a second result for one id is rejected by providers.
-			messages = [...messages, ...step.responseMessages.filter((m) => m.role !== "tool")];
+			messages = [...messages, ...step.responseMessages];
 			const usage = step.usage ? { inputTokens: step.usage.inputTokens, outputTokens: step.usage.outputTokens } : null;
 			this.record = { ...this.record, messages, lastUsage: usage };
 			this.usageIndex = messages.length;
@@ -231,14 +228,17 @@ export class AgentSession {
 
 			await hooks.onStepComplete({ text: step.text, thinking: step.thinking, hasToolCalls: step.toolCalls.length > 0 });
 			if (step.toolCalls.length === 0) return;
+			// Stop pressed during onStepComplete: run no tools. The step is committed;
+			// the next send fills its calls with cancelled results.
+			if (signal.aborted) return abort();
 
 			// Invalid calls (unparsable args) arrive like any other; the dispatcher reports bad params.
 			let results: ToolResult[];
 			try {
 				results = await hooks.executeToolCalls(step.toolCalls.map((c) => toBackendToolCall(c, mcpRouting)));
 			} catch (e) {
-				await persist();
-				throw e;
+				if (isAbortError(e) || signal.aborted) return abort();
+				return fail(classifyProviderError(e).userMessage);
 			}
 			const provided = new Set(
 				results.filter((r) => r && typeof r.id === "string" && "result" in r).map((r) => r.id),

@@ -472,6 +472,43 @@ describe("AgentSession", () => {
 		expect(sent[sent.length - 1].role).toBe("user");
 	});
 
+	it("abort during onStepComplete runs no tools and the next send fills cancelled results", async () => {
+		const model = scripted([{ calls: [{ id: "c1" }, { id: "c2" }] }, { text: "after" }]);
+		const { store, deps } = setup({ model });
+		const s = await AgentSession.open(deps, null, {});
+		const ac = new AbortController();
+		const execute = vi.fn(async () => [] as ToolResult[]);
+		const { h } = hooks({
+			onStepComplete: async () => ac.abort(),
+			executeToolCalls: execute,
+		});
+		const err = await s.send({ text: "go" }, h, ac.signal).catch((e: unknown) => e);
+		expect(isAbortError(err)).toBe(true);
+		expect(execute).not.toHaveBeenCalled();
+		expect((await saved(store, s.id)).messages.map((m) => m.role)).toEqual(["system", "user", "assistant"]);
+
+		await s.send({ text: "next" }, hooks().h, signal());
+		const results = promptOf(model, 1)
+			.filter((m) => m.role === "tool")
+			.flatMap((m) => m.content as { toolCallId: string; output: unknown }[]);
+		expect(results.map((r) => r.toolCallId).sort()).toEqual(["c1", "c2"]);
+		for (const r of results) expect(json(r.output)).toContain(CONTRACT.notices.cancelledTool);
+	});
+
+	it("a non-abort error from executeToolCalls surfaces as an agent message", async () => {
+		const model = scripted([{ calls: [{ id: "c1" }] }]);
+		const { store, deps } = setup({ model });
+		const s = await AgentSession.open(deps, null, {});
+		const { h, log } = hooks({
+			executeToolCalls: async () => {
+				throw new Error("dispatcher exploded");
+			},
+		});
+		await s.send({ text: "go" }, h, signal());
+		expect(log.agent).toEqual([classifyProviderError(new Error("dispatcher exploded")).userMessage]);
+		expect((await saved(store, s.id)).messages.map((m) => m.role)).toEqual(["system", "user", "assistant"]);
+	});
+
 	it("results returned after abort are kept, then the abort propagates", async () => {
 		const model = scripted([{ calls: [{ id: "c1" }, { id: "c2" }] }]);
 		const { store, deps } = setup({ model });

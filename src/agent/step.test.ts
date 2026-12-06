@@ -78,6 +78,20 @@ describe("runStep", () => {
 		expect(model.doStreamCalls.length).toBe(1);
 	});
 
+	it("drops the SDK's own tool-error message for an invalid tool call", async () => {
+		const { jsonSchema } = await import("ai");
+		const model = mock([
+			{ type: "tool-call", toolCallId: "bad", toolName: "lookup", input: "{not json" },
+			finish("tool-calls"),
+		]);
+		const r = await runStep(
+			base(model, { tools: { lookup: { description: "d", inputSchema: jsonSchema({ type: "object", properties: {} }) } } }) as never,
+		);
+		expect(r.toolCalls.map((c) => c.toolCallId)).toEqual(["bad"]);
+		expect(r.responseMessages.map((m) => m.role)).toEqual(["assistant"]);
+		expect(JSON.stringify(r.responseMessages)).not.toContain("InvalidToolInput");
+	});
+
 	it("marks truncation and appends the notice", async () => {
 		const model = mock([...textChunks("partial"), finish("length")]);
 		const r = await runStep(base(model) as never);
@@ -162,7 +176,7 @@ describe("runStep", () => {
 				throw Object.assign(new Error("aborted"), { name: "AbortError" });
 			},
 		});
-		const err = await runStep(base(model, { signal: ac.signal }) as never).catch((e) => e);
+		const err = await runStep(base(model, { signal: ac.signal }) as never).catch((e: unknown) => e);
 		expect(isAbortError(err)).toBe(true);
 	});
 
@@ -211,7 +225,7 @@ describe("runStep", () => {
 		});
 		const err = await runStep(
 			base(model, { signal: ac.signal, onTextDelta: () => ac.abort() }) as never,
-		).catch((e) => e);
+		).catch((e: unknown) => e);
 		expect(isAbortError(err)).toBe(true);
 	}, 5000);
 

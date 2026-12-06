@@ -58,12 +58,15 @@ export function buildToolResultMessages(
 ): ModelMessage[] {
 	const names = new Map(pendingCalls.map((c) => [c.toolCallId, c.toolName]));
 	const out: ModelMessage[] = [];
+	// Tool messages must stay contiguous right after the assistant turn (Anthropic rejects
+	// a user message between tool_use and its tool_result), so error notes go after them.
+	const errors: ModelMessage[] = [];
 	const companions: ImageToolResult[] = [];
 
 	for (const res of results) {
 		const r = res as Partial<ToolResult> | null;
 		if (!r || typeof r.id !== "string" || !("result" in r) || !names.has(r.id)) {
-			out.push({ role: "user", content: `Error processing tool result: ${JSON.stringify(res)}` });
+			errors.push({ role: "user", content: `Error processing tool result: ${JSON.stringify(res)}` });
 			continue;
 		}
 		const toolName = names.get(r.id) as string;
@@ -103,6 +106,7 @@ export function buildToolResultMessages(
 		}
 	}
 
+	out.push(...errors);
 	if (companions.length > 0) {
 		out.push({
 			role: "user",

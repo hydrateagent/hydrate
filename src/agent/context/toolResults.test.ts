@@ -163,6 +163,31 @@ describe("buildToolResultMessages", () => {
 		const msgs = buildToolResultMessages([bad], pending("c1"), "claude-haiku-4-5");
 		expect(msgs[0]).toEqual({ role: "user", content: `Error processing tool result: ${JSON.stringify(bad)}` });
 	});
+	it("error user messages come after every tool message, keeping the tool block contiguous", () => {
+		const bad = { id: "zzz", result: "x" };
+		const msgs = buildToolResultMessages([bad, { id: "c1", result: "ok" }], pending("c1", "c2"), "claude-haiku-4-5");
+		const history: ModelMessage[] = [
+			{ role: "user", content: "go" },
+			{
+				role: "assistant",
+				content: [
+					{ type: "tool-call", toolCallId: "c1", toolName: "readImage", input: {} },
+					{ type: "tool-call", toolCallId: "c2", toolName: "readImage", input: {} },
+				],
+			},
+			...msgs,
+		];
+		const out = fillOrphanToolResults(history, new Set(["c1"]));
+		expect(out.slice(2).map((m) => m.role)).toEqual(["tool", "tool", "user"]);
+		expect(JSON.stringify(out[3])).toContain(CONTRACT.notices.cancelledTool);
+		expect(out[4].content).toContain("Error processing tool result");
+	});
+	it("error user messages precede the GPT companion message", () => {
+		const msgs = buildToolResultMessages([{ id: "zzz", result: "x" }, { id: "c1", result: IMG }], pending("c1"), "gpt-5.4");
+		expect(msgs.map((m) => m.role)).toEqual(["tool", "user", "user"]);
+		expect(msgs[1].content).toContain("Error processing tool result");
+		expect(JSON.stringify(msgs[2].content)).toContain(CONTRACT.imageTexts.companionHeader.slice(0, 20));
+	});
 	it("uses the pending call's tool name", () => {
 		const msgs = buildToolResultMessages([{ id: "c1", result: "x" }], [{ toolCallId: "c1", toolName: "searchVault" }], "claude-x");
 		expect((msgs[0] as { content: { toolName: string }[] }).content[0].toolName).toBe("searchVault");

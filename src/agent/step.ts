@@ -11,6 +11,7 @@ export interface StepUsage {
 	cacheWriteTokens: number;
 }
 export interface StepResult {
+	/** Assistant messages only: never contains role "tool" messages. */
 	responseMessages: ModelMessage[];
 	toolCalls: { toolCallId: string; toolName: string; input: unknown }[];
 	text: string;
@@ -156,7 +157,10 @@ export async function runStep(opts: {
 	const usage = mapUsage(await result.usage);
 
 	const truncated = finishReason === "length";
-	let responseMessages = response.messages as ModelMessage[];
+	// Our tools have no execute, so any tool message here is the SDK's own error-text
+	// result for an invalid call (unparsable input). Drop it: the plugin's dispatcher
+	// answers every call, and a second result for one id is rejected by providers.
+	let responseMessages: ModelMessage[] = (response.messages as ModelMessage[]).filter((m) => m.role !== "tool");
 	if (truncated) {
 		const notice = CONTRACT.notices.outputTruncation;
 		text += notice;
