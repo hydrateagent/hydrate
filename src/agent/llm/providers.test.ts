@@ -1,0 +1,68 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { CONTRACT } from "../contract";
+import { ConfigError, getModel, pickSummarizer, providerOf, providerOptionsFor } from "./providers";
+
+const none = { openai: "", anthropic: "", google: "" };
+const keys = { openai: "sk-o", anthropic: "sk-a", google: "g-key" };
+
+describe("providerOf", () => {
+	it("maps prefixes", () => {
+		expect(providerOf("gpt-6-sol")).toBe("openai");
+		expect(providerOf("claude-sonnet-5")).toBe("anthropic");
+		expect(providerOf("gemini-3.8-flash")).toBe("google");
+	});
+	it("throws on unsupported", () => {
+		expect(() => providerOf("llama-3")).toThrow(ConfigError);
+		expect(() => providerOf("llama-3")).toThrow("Unsupported model name: llama-3");
+	});
+});
+
+describe("getModel", () => {
+	it("throws config errors for missing keys", () => {
+		for (const [id, p] of [
+			["gpt-6-sol", "openai"],
+			["claude-sonnet-5", "anthropic"],
+			["gemini-3.8-flash", "google"],
+		] as const) {
+			expect(() => getModel(id, none)).toThrow(ConfigError);
+			expect(() => getModel(id, none)).toThrow(CONTRACT.configErrors[p]);
+			try {
+				getModel(id, none);
+			} catch (e) {
+				expect((e as Error).message).toBe(CONTRACT.configErrors[p]);
+			}
+		}
+	});
+	it("builds models without network", () => {
+		const o = getModel("gpt-6-sol", keys) as { provider: string; modelId: string };
+		expect(o.modelId).toBe("gpt-6-sol");
+		expect(o.provider).toContain("openai");
+		const a = getModel("claude-sonnet-5", keys) as { provider: string; modelId: string };
+		expect(a.modelId).toBe("claude-sonnet-5");
+		expect(a.provider).toContain("anthropic");
+		const g = getModel("gemini-3.8-flash", keys) as { provider: string; modelId: string };
+		expect(g.modelId).toBe("gemini-3.8-flash");
+		expect(g.provider).toContain("google");
+	});
+});
+
+describe("providerOptionsFor", () => {
+	it("returns per-provider options", () => {
+		expect(providerOptionsFor("gpt-6-luna")).toEqual({
+			openai: { store: false, reasoningEffort: "medium", include: ["reasoning.encrypted_content"] },
+		});
+		expect(providerOptionsFor("gemini-3.8-flash")).toEqual({
+			google: { thinkingConfig: { includeThoughts: true } },
+		});
+		expect(providerOptionsFor("claude-opus-5-5")).toEqual({});
+	});
+});
+
+describe("pickSummarizer", () => {
+	it("picks per provider", () => {
+		expect(pickSummarizer("claude-opus-5-5")).toBe("claude-haiku-4-5");
+		expect(pickSummarizer("gpt-6-sol")).toBe("gpt-6-luna");
+		expect(pickSummarizer("gemini-3.8-flash")).toBe("gemini-3.5-flash-lite");
+	});
+});
