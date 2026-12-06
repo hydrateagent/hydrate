@@ -1,4 +1,5 @@
 // @vitest-environment node
+import type { streamText } from "ai";
 import { describe, expect, it } from "vitest";
 import { CONTRACT } from "../contract";
 import { ConfigError, getModel, pickSummarizer, providerOf, providerOptionsFor } from "./providers";
@@ -13,6 +14,7 @@ describe("providerOf", () => {
 		expect(providerOf("gemini-3.8-flash")).toBe("google");
 	});
 	it("throws on unsupported", () => {
+		expect(() => providerOf("gptx")).toThrow(ConfigError);
 		expect(() => providerOf("llama-3")).toThrow(ConfigError);
 		expect(() => providerOf("llama-3")).toThrow("Unsupported model name: llama-3");
 	});
@@ -48,6 +50,11 @@ describe("getModel", () => {
 });
 
 describe("providerOptionsFor", () => {
+	it("is assignable to streamText providerOptions", () => {
+		const opts: NonNullable<Parameters<typeof streamText>[0]["providerOptions"]> =
+			providerOptionsFor("gpt-6-luna");
+		expect(opts).toBeDefined();
+	});
 	it("returns per-provider options", () => {
 		expect(providerOptionsFor("gpt-6-luna")).toEqual({
 			openai: { store: false, reasoningEffort: "medium", include: ["reasoning.encrypted_content"] },

@@ -1,7 +1,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
-import type { LanguageModel } from "ai";
+import type { LanguageModel, streamText } from "ai";
 import { CONTRACT } from "../contract";
 import { nodeFetch } from "./nodeFetch";
 
@@ -11,7 +11,7 @@ export interface ApiKeys {
 	anthropic: string;
 	google: string;
 }
-export type ProviderOptions = Record<string, Record<string, unknown>>;
+export type ProviderOptions = NonNullable<Parameters<typeof streamText>[0]["providerOptions"]>;
 
 export class ConfigError extends Error {
 	constructor(message: string) {
@@ -21,9 +21,9 @@ export class ConfigError extends Error {
 }
 
 export function providerOf(modelId: string): Provider {
-	if (modelId.startsWith("gpt")) return "openai";
-	if (modelId.startsWith("claude")) return "anthropic";
-	if (modelId.startsWith("gemini")) return "google";
+	if (modelId.startsWith("gpt-")) return "openai";
+	if (modelId.startsWith("claude-")) return "anthropic";
+	if (modelId.startsWith("gemini-")) return "google";
 	throw new ConfigError(`Unsupported model name: ${modelId}`);
 }
 
