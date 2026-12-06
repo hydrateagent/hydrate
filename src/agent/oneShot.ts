@@ -2,6 +2,13 @@ import { generateText } from "ai";
 import { getModelDefaults } from "../modelLimits";
 import { getModel as defaultGetModel, providerOptionsFor, type ApiKeys } from "./llm/providers";
 
+export class OutputLimitError extends Error {
+	constructor() {
+		super("Output limit reached before the view was complete.");
+		this.name = "OutputLimitError";
+	}
+}
+
 /** One-shot, tool-less model call returning the text parts only (reasoning dropped). */
 export async function generateOnce(opts: {
 	modelId: string;
@@ -22,7 +29,7 @@ export async function generateOnce(opts: {
 		maxRetries: 2,
 	});
 	if (result.finishReason === "length") {
-		throw new Error("Output limit reached before the view was complete.");
+		throw new OutputLimitError();
 	}
 	return result.content
 		.filter((p) => p.type === "text")

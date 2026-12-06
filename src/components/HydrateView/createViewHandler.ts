@@ -5,41 +5,11 @@ import { addMessageToChat, setLoadingState } from "./domUtils";
 import { devLog } from "../../utils/logger";
 import { REACT_HOST_VIEW_TYPE } from "../../main";
 import { ReactViewHost } from "../../ReactViewHost";
-import { generateOnce } from "../../agent/oneShot";
-import { ConfigError } from "../../agent/llm/providers";
-import { classifyProviderError } from "../../agent/llm/errors";
+import { generateViewText } from "./viewGeneration";
 
 interface ScaffoldResponse {
 	viewName: string;
 	sampleMarkdown: string;
-}
-
-/**
- * One-shot local model call for view generation. Provider and config errors
- * are rethrown with a user-facing message; callers add their own prefix.
- */
-async function generateViewText(
-	view: HydrateView,
-	system: string,
-	prompt: string,
-): Promise<string> {
-	const { settings } = view.plugin;
-	try {
-		return await generateOnce({
-			modelId: view.plugin.getSelectedModel(),
-			keys: {
-				openai: settings.openaiApiKey ?? "",
-				anthropic: settings.anthropicApiKey ?? "",
-				google: settings.googleApiKey ?? "",
-			},
-			system,
-			prompt,
-		});
-	} catch (e) {
-		const message =
-			e instanceof ConfigError ? e.message : classifyProviderError(e).userMessage;
-		throw new Error(message);
-	}
 }
 
 // System prompt for scaffold generation (view name + sample markdown)
