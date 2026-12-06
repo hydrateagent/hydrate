@@ -30,6 +30,12 @@ const MESSAGES: Record<ProviderErrorType, string> = {
 		"Sorry, an unexpected error occurred while processing your request. Please try again — the details are in the server logs.",
 };
 
+// Deliberate change from the backend text: there is no server in the local plugin.
+export const LOCAL_MESSAGE_OVERRIDES: Partial<Record<ProviderErrorType, string>> = {
+	unknown:
+		"Sorry, an unexpected error occurred while processing your request. Please try again — the details are in the developer console.",
+};
+
 /** [actual, limit] when the text is a parseable prompt-too-long error. */
 function parsePromptTooLong(text: string): [number, number] | null {
 	let m = ANTHROPIC_PTL.exec(text);
@@ -79,7 +85,7 @@ export function classifyProviderError(err: unknown): ProviderErrorInfo {
 			userMessage: MESSAGES.prompt_too_long,
 		};
 	}
-	const make = (type: ProviderErrorType): ProviderErrorInfo => ({ type, tokenGap: null, userMessage: MESSAGES[type] });
+	const make = (type: ProviderErrorType): ProviderErrorInfo => ({ type, tokenGap: null, userMessage: LOCAL_MESSAGE_OVERRIDES[type] ?? MESSAGES[type] });
 	if (status === 429 || lowered.includes("rate limit") || lowered.includes("rate_limit") || lowered.includes("429"))
 		return make("rate_limit");
 	if (status === 529 || lowered.includes("overloaded") || lowered.includes("529")) return make("overloaded");

@@ -2,10 +2,15 @@
 import { APICallError, RetryError } from "ai";
 import { describe, expect, it } from "vitest";
 import { CONTRACT } from "../contract";
-import { classifyProviderError, isAbortError } from "./errors";
+import { classifyProviderError, isAbortError, LOCAL_MESSAGE_OVERRIDES } from "./errors";
 
 const apiError = (o: { message: string; statusCode?: number; responseBody?: string }) =>
 	new APICallError({ url: "https://x.test", requestBodyValues: {}, ...o });
+
+const SERVER_TAIL = "— the details are in the server logs.";
+const LOCAL_TAIL = "— the details are in the developer console.";
+const expectedMessage = (c: { type: string; userMessage: string }) =>
+	c.type === "unknown" ? c.userMessage.replace(SERVER_TAIL, LOCAL_TAIL) : c.userMessage;
 
 describe("classifyProviderError fixture parity", () => {
 	for (const c of CONTRACT.errorCases) {
@@ -13,9 +18,18 @@ describe("classifyProviderError fixture parity", () => {
 			const r = classifyProviderError(new Error(c.input));
 			expect(r.type).toBe(c.type);
 			expect(r.tokenGap).toBe(c.tokenGap);
-			expect(r.userMessage).toBe(c.userMessage);
+			expect(r.userMessage).toBe(expectedMessage(c));
 		});
 	}
+});
+
+describe("local message override", () => {
+	it("equals the fixture text with only the tail changed", () => {
+		const unknown = CONTRACT.errorCases.find((c) => c.type === "unknown");
+		expect(unknown?.userMessage.endsWith(SERVER_TAIL)).toBe(true);
+		expect(LOCAL_MESSAGE_OVERRIDES.unknown).toBe(unknown?.userMessage.replace(SERVER_TAIL, LOCAL_TAIL));
+		expect(LOCAL_MESSAGE_OVERRIDES.unknown).not.toContain("server");
+	});
 });
 
 describe("classifyProviderError with AI SDK errors", () => {
