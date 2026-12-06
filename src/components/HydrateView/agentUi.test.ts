@@ -214,6 +214,29 @@ describe("buildSessionHooks (streaming)", () => {
 	});
 });
 
+describe("buildSessionHooks (aborted run)", () => {
+	it("renders nothing for a completed step once aborted, and tears down an open bubble", async () => {
+		const ctrl = new AbortController();
+		const { ui, bubbles } = makeUi();
+		const { hooks } = buildSessionHooks(ui, { streaming: true, signal: ctrl.signal });
+		hooks.onTextDelta("partial");
+		ctrl.abort();
+		await hooks.onStepComplete({ text: "final", thinking: "t", hasToolCalls: false });
+		expect(bubbles[0].calls.at(-1)).toBe("teardown");
+		expect(bubbles[0].calls).not.toContain("finalize:final");
+		expect(ui.renderAgentMessage).not.toHaveBeenCalled();
+	});
+
+	it("renders nothing for a no-bubble step once aborted", async () => {
+		const ctrl = new AbortController();
+		ctrl.abort();
+		const { ui } = makeUi();
+		const { hooks } = buildSessionHooks(ui, { streaming: false, signal: ctrl.signal });
+		await hooks.onStepComplete({ text: "final", thinking: "", hasToolCalls: false });
+		expect(ui.renderAgentMessage).not.toHaveBeenCalled();
+	});
+});
+
 describe("buildSessionHooks (non-streaming)", () => {
 	it("ignores deltas and renders the final step via renderAgentMessage", async () => {
 		const { ui } = makeUi();
@@ -239,7 +262,7 @@ describe("buildSessionHooks (tools, meter, messages)", () => {
 		const { ui, log } = makeUi({ results });
 		const { hooks } = buildSessionHooks(ui, { streaming: true, signal: new AbortController().signal });
 		await expect(hooks.executeToolCalls([call])).resolves.toBe(results);
-		expect(ui.runTools).toHaveBeenCalledWith([call]);
+		expect(ui.runTools).toHaveBeenCalledWith([call], expect.any(AbortSignal));
 		expect(log.slice(-2)).toEqual(["runTools", "loading:Working on the reply"]);
 	});
 

@@ -58,7 +58,7 @@ export interface AgentUi {
 	renderAgentMessage: (text: string, thinking: string) => Promise<void>;
 	addAgentMessage: (text: string) => Promise<void>;
 	setLoading: (message: string) => void;
-	runTools: (calls: BackendToolCall[]) => Promise<ToolResult[]>;
+	runTools: (calls: BackendToolCall[], signal: AbortSignal) => Promise<ToolResult[]>;
 	updateContextMeter: (state: { text: string; warning: boolean }) => void;
 }
 
@@ -76,6 +76,9 @@ export interface AgentUi {
  *
  * Non-streaming: deltas are ignored and the final step renders through
  * `renderAgentMessage`.
+ *
+ * Once `signal` aborts, completed steps render nothing (the chat may just
+ * have been cleared) and an open bubble is torn down.
  *
  * `discard()` tears down a bubble left open by an aborted or failed run.
  */
@@ -113,6 +116,10 @@ export function buildSessionHooks(
 		onStepComplete: async ({ text, thinking, hasToolCalls }) => {
 			const open = state.bubble;
 			reset();
+			if (opts.signal.aborted) {
+				open?.teardown();
+				return;
+			}
 			if (open) {
 				if (hasToolCalls) {
 					open.commitThinkingOnly();
@@ -129,7 +136,7 @@ export function buildSessionHooks(
 			}
 		},
 		executeToolCalls: async (calls) => {
-			const results = await ui.runTools(calls);
+			const results = await ui.runTools(calls, opts.signal);
 			if (!opts.signal.aborted) ui.setLoading("Working on the reply");
 			return results;
 		},

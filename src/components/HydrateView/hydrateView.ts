@@ -18,7 +18,11 @@ import {
 } from "../InlineReview"; // New inline review system
 import { RegistryEntry, Patch, ChatHistory, ChatTurn, ImageAttachment, isStoredImage } from "../../types"; // Corrected path
 import { executeSingleTool } from "./toolDispatch";
-import { partitionToolCalls, runNonEditToolCalls } from "./toolCallRunner";
+import {
+	partitionToolCalls,
+	runEditToolCalls,
+	runNonEditToolCalls,
+} from "./toolCallRunner";
 import { devLog } from "../../utils/logger";
 import { getErrorMessage } from "../../utils/errors";
 import { capToolResult } from "../../toolOutputLimits";
@@ -512,7 +516,7 @@ export class HydrateView extends ItemView {
 					return Promise.resolve();
 				},
 				setLoading: (message) => setLoadingState(this, true, message),
-				runTools: (calls) => this.processToolCalls(calls),
+				runTools: (calls, signal) => this.processToolCalls(calls, signal),
 				updateContextMeter: ({ text, warning }) => {
 					this.contextMeterEl.setText(text);
 					this.contextMeterEl.toggleClass(
@@ -531,6 +535,8 @@ export class HydrateView extends ItemView {
 		try {
 			// The previous run was aborted above; it persists before settling.
 			if (previous) await previous;
+			// Stopped or superseded while queued: nothing to send.
+			if (controller.signal.aborted) return;
 
 			if (!this.session) {
 				const session = await AgentSession.open(
@@ -627,8 +633,13 @@ export class HydrateView extends ItemView {
 		}
 	}
 
+	/**
+	 * Runs one tool batch. Once `signal` aborts, no further tool runs and a
+	 * pending edit review is cancelled; only finished results are returned.
+	 */
 	private async processToolCalls(
 		toolCalls: BackendToolCall[],
+		signal: AbortSignal,
 	): Promise<ToolResult[]> {
 		// Add tool call indication to chat for each tool being called
 		for (const toolCall of toolCalls) {
@@ -648,13 +659,16 @@ export class HydrateView extends ItemView {
 		const results: ToolResult[] = [];
 
 		// Process edit tools through review modal
-		if (editToolCalls.length > 0) {
+		if (editToolCalls.length > 0 && !signal.aborted) {
 			let editResults: ToolResult[];
 			try {
 				// Nothing is in flight while the user reviews - say so instead
 				// of leaving the indicator on a stale "Sending"-era message.
 				setLoadingState(this, true, "Waiting for your review");
-				editResults = await this.reviewAndExecuteEdits(editToolCalls);
+				editResults = await this.reviewAndExecuteEdits(
+					editToolCalls,
+					signal,
+				);
 			} catch (error) {
 				devLog.error("Error processing edit tools:", error);
 				// Add error results for failed edit tools
@@ -677,108 +691,108 @@ export class HydrateView extends ItemView {
 		}
 
 		// Process other tools directly
-		const otherResults = await runNonEditToolCalls(otherToolCalls, (toolCall) =>
-			executeSingleTool(toolCall, {
-				app: this.app,
-				settings: this.plugin.settings,
-				mcpManager: this.plugin.mcpManager ?? null,
-				saveSettings: () => this.plugin.saveSettings(),
-			}),
+		const otherResults = await runNonEditToolCalls(
+			otherToolCalls,
+			(toolCall) =>
+				executeSingleTool(toolCall, {
+					app: this.app,
+					settings: this.plugin.settings,
+					mcpManager: this.plugin.mcpManager ?? null,
+					saveSettings: () => this.plugin.saveSettings(),
+				}),
+			signal,
 		);
 		results.push(...otherResults);
 
 		return results;
 	}
 
-	private async reviewAndExecuteEdits(
+	private reviewAndExecuteEdits(
 		pendingEdits: BackendToolCall[],
+		signal: AbortSignal,
 	): Promise<ToolResult[]> {
-		const results: ToolResult[] = [];
-
-		for (const toolCall of pendingEdits) {
-			try {
-				// Show diff modal for review
-				const reviewResult =
-					await this.displayDiffModalForReview(toolCall);
-
-				if (reviewResult.applied) {
-					// Actually apply the changes to the file
-					try {
-						const file = this.app.vault.getAbstractFileByPath(
-							toolCall.params.path as string,
-						);
-						if (file instanceof TFile) {
-							await this.app.vault.modify(
-								file,
-								reviewResult.finalContent || "",
-							);
-						} else {
-							// File doesn't exist, create it
-							await this.app.vault.create(
-								toolCall.params.path as string,
-								reviewResult.finalContent || "",
-							);
-						}
-
-						results.push({
-							id: toolCall.id,
-							result: `Successfully applied changes to ${String(
-								toolCall.params.path,
-							)}. ${reviewResult.message || ""}`,
-						});
-					} catch (writeError) {
-						devLog.error(
-							`Failed to write changes to ${String(toolCall.params.path)}:`,
-							writeError,
-						);
-						results.push({
-							id: toolCall.id,
-							result: `Error writing changes to ${String(
-								toolCall.params.path,
-							)}: ${
-								writeError instanceof Error
-									? writeError.message
-									: String(writeError)
-							}`,
-						});
-					}
-				} else if (reviewResult.userDeclined) {
-					// A human reviewed and declined. This is FINAL for the
-					// agent loop - the wording must not read like a technical
-					// failure, or the model retries the same edit (observed
-					// live: unbounded re-edit rounds after every rejection).
-					results.push({
-						id: toolCall.id,
-						result: `The user reviewed these proposed changes and declined them; nothing was applied. Do not retry or re-propose this edit. If the user still wants ${String(
-							toolCall.params.path,
-						)} changed, ask them how they'd like to proceed.`,
-					});
-				} else {
-					// Technical failure (file not found, patch context
-					// mismatch, editor unavailable) - retrying with a
-					// correction is legitimate here.
-					results.push({
-						id: toolCall.id,
-						result: `Edit could not be applied: ${
-							reviewResult.message || "Unknown error"
-						}`,
-					});
-				}
-			} catch (error) {
-				devLog.error(
-					`Error in review process for ${toolCall.tool}:`,
-					error,
-				);
-				results.push({
-					id: toolCall.id,
-					result: `Error during review: ${
-						error instanceof Error ? error.message : String(error)
-					}`,
+		return runEditToolCalls(pendingEdits, {
+			review: (toolCall) => this.displayDiffModalForReview(toolCall),
+			apply: (toolCall, reviewResult) =>
+				this.applyReviewedEdit(toolCall, reviewResult),
+			cancelReview: () => {
+				if (!this.inlineReviewController.isActive()) return;
+				this.inlineReviewController.cancel().catch((error: unknown) => {
+					devLog.error("Failed to cancel inline review on stop", error);
 				});
-			}
-		}
+			},
+			signal,
+		});
+	}
 
-		return results;
+	/** Writes an approved edit, or reports why nothing was applied. */
+	private async applyReviewedEdit(
+		toolCall: BackendToolCall,
+		reviewResult: DiffReviewResult,
+	): Promise<ToolResult> {
+		if (reviewResult.applied) {
+			// Actually apply the changes to the file
+			try {
+				const file = this.app.vault.getAbstractFileByPath(
+					toolCall.params.path as string,
+				);
+				if (file instanceof TFile) {
+					await this.app.vault.modify(
+						file,
+						reviewResult.finalContent || "",
+					);
+				} else {
+					// File doesn't exist, create it
+					await this.app.vault.create(
+						toolCall.params.path as string,
+						reviewResult.finalContent || "",
+					);
+				}
+
+				return {
+					id: toolCall.id,
+					result: `Successfully applied changes to ${String(
+						toolCall.params.path,
+					)}. ${reviewResult.message || ""}`,
+			};
+			} catch (writeError) {
+				devLog.error(
+					`Failed to write changes to ${String(toolCall.params.path)}:`,
+					writeError,
+				);
+				return {
+					id: toolCall.id,
+					result: `Error writing changes to ${String(
+						toolCall.params.path,
+					)}: ${
+						writeError instanceof Error
+							? writeError.message
+							: String(writeError)
+					}`,
+			};
+			}
+		} else if (reviewResult.userDeclined) {
+			// A human reviewed and declined. This is FINAL for the
+			// agent loop - the wording must not read like a technical
+			// failure, or the model retries the same edit (observed
+			// live: unbounded re-edit rounds after every rejection).
+			return {
+				id: toolCall.id,
+				result: `The user reviewed these proposed changes and declined them; nothing was applied. Do not retry or re-propose this edit. If the user still wants ${String(
+					toolCall.params.path,
+				)} changed, ask them how they'd like to proceed.`,
+			};
+		} else {
+			// Technical failure (file not found, patch context
+			// mismatch, editor unavailable) - retrying with a
+			// correction is legitimate here.
+			return {
+				id: toolCall.id,
+				result: `Edit could not be applied: ${
+					reviewResult.message || "Unknown error"
+				}`,
+			};
+		}
 	}
 
 	private displayDiffModalForReview(
