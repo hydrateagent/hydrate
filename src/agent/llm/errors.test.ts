@@ -39,7 +39,7 @@ describe("classifyProviderError with AI SDK errors", () => {
 		const inner = apiError({ message: "Bad Request", statusCode: 400, responseBody: ptlBody });
 		const wrapped = new RetryError({ message: "Failed after 3 attempts", reason: "maxRetriesExceeded", errors: [inner] });
 		expect(classifyProviderError(wrapped).type).toBe("prompt_too_long");
-		expect(classifyProviderError(new Error("outer", { cause: inner })).type).toBe("prompt_too_long");
+		expect(classifyProviderError(Object.assign(new Error("outer"), { cause: inner })).type).toBe("prompt_too_long");
 	});
 
 	it("never leaks raw provider text", () => {
@@ -58,7 +58,7 @@ describe("isAbortError", () => {
 		expect(isAbortError(new DOMException("x", "AbortError"))).toBe(true);
 	});
 	it("detects AbortError on the cause", () => {
-		expect(isAbortError(new Error("w", { cause: new DOMException("x", "AbortError") }))).toBe(true);
+		expect(isAbortError(Object.assign(new Error("w"), { cause: new DOMException("x", "AbortError") }))).toBe(true);
 	});
 	it("rejects other errors", () => {
 		expect(isAbortError(new Error("x"))).toBe(false);

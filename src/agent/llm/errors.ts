@@ -50,7 +50,7 @@ function unwrap(err: unknown): unknown {
 		if (APICallError.isInstance(cur)) return cur;
 		let next: unknown;
 		if (RetryError.isInstance(cur)) next = cur.lastError;
-		else if (cur instanceof Error) next = cur.cause;
+		else if (cur instanceof Error) next = (cur as { cause?: unknown }).cause;
 		if (next === undefined || next === null) return cur;
 		cur = next;
 	}
