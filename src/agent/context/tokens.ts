@@ -32,7 +32,9 @@ function estimateToolOutput(output: any): number {
 		case "execution-denied":
 			return estimateTokens(output.reason ?? "");
 		case "content":
-			return (output.value as any[]).reduce((sum, item) => sum + estimateContentItem(item), 0);
+			return Array.isArray(output.value)
+				? (output.value as any[]).reduce((sum, item) => sum + estimateContentItem(item), 0)
+				: 0;
 		default:
 			return 0;
 	}

@@ -122,3 +122,13 @@ describe("calculateContextStatus", () => {
 		expect(calculateContextStatus(limits.effective * 2, limits).percent_left).toBe(0);
 	});
 });
+
+describe("estimateMessagesTokens hardening", () => {
+	it("treats a malformed content output (non-array value) as 0 instead of throwing", () => {
+		const m = {
+			role: "tool",
+			content: [{ type: "tool-result", toolCallId: "c", toolName: "readFile", output: { type: "content", value: "oops" } }],
+		} as unknown as ModelMessage;
+		expect(estimateMessagesTokens([m])).toBe(0);
+	});
+});
