@@ -101,7 +101,7 @@ describe("buildToolResultMessages", () => {
 			role: "user",
 			content: [
 				{ type: "text", text: CONTRACT.imageTexts.companionHeader },
-				{ type: "image", image: "aGVsbG8=", mediaType: "image/png" },
+				{ type: "file", mediaType: "image/png", data: { type: "data", data: "aGVsbG8=" } },
 			],
 		});
 	});
@@ -114,7 +114,12 @@ describe("buildToolResultMessages", () => {
 		);
 		expect(msgs.map((m) => m.role)).toEqual(["tool", "tool", "tool", "user"]);
 		const user = msgs[3].content as { type: string }[];
-		expect(user.filter((p) => p.type === "image")).toHaveLength(2);
+		expect(user.filter((p) => p.type === "file")).toHaveLength(2);
+	});
+	it("unknown model id with an image does not throw and uses the companion path", () => {
+		const msgs = buildToolResultMessages([{ id: "c1", result: IMG }], pending("c1"), "someday-model-9");
+		expect(msgs.map((m) => m.role)).toEqual(["tool", "user"]);
+		expect(outputOf(msgs[0]).type).toBe("text");
 	});
 	it("no companion when gpt has no valid images", () => {
 		const msgs = buildToolResultMessages([{ id: "c1", result: "t" }], pending("c1"), "gpt-5.4-mini");

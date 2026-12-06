@@ -2,7 +2,6 @@ import type { ModelMessage } from "ai";
 import type { ToolResult } from "../../components/HydrateView/backendTypes";
 import type { ImageToolResult } from "../../imageTools";
 import { CONTRACT } from "../contract";
-import { providerOf } from "../llm/providers";
 
 // Ports of src/tool_result_limits.py, src/image_results.py and the tool-result
 // handling in agent.py (run_agent, _fill_orphan_tool_results).
@@ -88,7 +87,7 @@ export function buildToolResultMessages(
 					value: `[Image ${source} is too large to return (${value.data.length} base64 chars > ${MAX_IMAGE_B64_CHARS}). Ask the user to attach a smaller version to the chat.]`,
 				}),
 			);
-		} else if (providerOf(modelId) !== "openai") {
+		} else if (modelId.startsWith("claude-") || modelId.startsWith("gemini-")) {
 			out.push(
 				toolMessage(r.id, toolName, {
 					type: "content",
@@ -109,7 +108,11 @@ export function buildToolResultMessages(
 			role: "user",
 			content: [
 				{ type: "text", text: CONTRACT.imageTexts.companionHeader },
-				...companions.map((img) => ({ type: "image" as const, image: img.data, mediaType: img.mime_type })),
+				...companions.map((img) => ({
+					type: "file" as const,
+					mediaType: img.mime_type,
+					data: { type: "data" as const, data: img.data },
+				})),
 			],
 		});
 	}
