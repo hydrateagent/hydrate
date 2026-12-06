@@ -110,8 +110,10 @@ export async function runStep(opts: {
 	let messages = stripForeignReasoning(opts.messages, provider);
 	if (provider === "anthropic") messages = annotateCacheBreakpoints(messages);
 
-	// One model call, no stopWhen. maxRetries: 0 keeps retries explicit: the
-	// caller owns prompt-too-long recovery and error surfacing.
+	// One model step, no stopWhen. maxRetries: 2 matches the old backend clients
+	// (transient 429/5xx retried twice); the SDK never retries a non-retryable
+	// 400 such as prompt-too-long, so the caller's PTL recovery is unaffected.
+	// Exhausted retries throw a RetryError; classifyProviderError unwraps lastError.
 	const result = streamText({
 		model: opts.model,
 		messages,
@@ -119,7 +121,7 @@ export async function runStep(opts: {
 		maxOutputTokens: opts.maxOutputTokens,
 		providerOptions: providerOptionsFor(opts.modelId),
 		abortSignal: opts.signal,
-		maxRetries: 0,
+		maxRetries: 2,
 		allowSystemInMessages: true,
 	});
 

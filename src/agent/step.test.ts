@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import type { ModelMessage } from "ai";
+import { APICallError, type ModelMessage } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { CONTRACT } from "./contract";
 import { providerOptionsFor } from "./llm/providers";
@@ -165,6 +165,55 @@ describe("runStep", () => {
 		const err = await runStep(base(model, { signal: ac.signal }) as never).catch((e) => e);
 		expect(isAbortError(err)).toBe(true);
 	});
+
+	it("retries a retryable API error once, then succeeds", async () => {
+		let n = 0;
+		const model = new MockLanguageModelV4({
+			doStream: async () => {
+				if (n++ === 0) {
+					throw new APICallError({
+						message: "overloaded",
+						url: "http://x",
+						requestBodyValues: {},
+						statusCode: 529,
+						isRetryable: true,
+					});
+				}
+				return {
+					stream: convertArrayToReadableStream([
+						{ type: "stream-start", warnings: [] },
+						...textChunks("ok"),
+						finish(),
+					] as never[]),
+				};
+			},
+		});
+		const r = await runStep(base(model) as never);
+		expect(r.text).toBe("ok");
+		expect(model.doStreamCalls.length).toBe(2);
+	});
+
+	it("aborts mid-stream without hanging", async () => {
+		const ac = new AbortController();
+		const model = new MockLanguageModelV4({
+			doStream: async () => ({
+				stream: new ReadableStream({
+					start(c) {
+						c.enqueue({ type: "stream-start", warnings: [] });
+						c.enqueue({ type: "text-start", id: "t1" });
+						c.enqueue({ type: "text-delta", id: "t1", delta: "hi" });
+					},
+					pull() {
+						return new Promise(() => {});
+					},
+				}) as never,
+			}),
+		});
+		const err = await runStep(
+			base(model, { signal: ac.signal, onTextDelta: () => ac.abort() }) as never,
+		).catch((e) => e);
+		expect(isAbortError(err)).toBe(true);
+	}, 5000);
 
 	it("strips foreign reasoning before sending", async () => {
 		const m = mock([...textChunks("a"), finish()]);
