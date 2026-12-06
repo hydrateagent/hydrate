@@ -40,19 +40,39 @@ export class ConversationStore {
 		return `${this.dir}/${id}${suffix}`;
 	}
 
+	private parse(raw: string): ConversationRecord | null {
+		try {
+			const rec = JSON.parse(raw) as ConversationRecord | null;
+			if (rec && typeof rec === "object" && rec.version === 1 && Array.isArray(rec.messages)) return rec;
+		} catch {
+			// fall through
+		}
+		return null;
+	}
+
 	async load(id: string): Promise<{ record: ConversationRecord | null; corrupt: boolean }> {
 		const path = this.path(id);
 		const raw = await this.files.read(path);
-		if (raw === null) return { record: null, corrupt: false };
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(raw);
-		} catch {
-			parsed = null;
+		if (raw === null) {
+			// A crash between write(tmp) and rename(tmp, json) can leave only the tmp file.
+			const tmpPath = this.path(id, ".json.tmp");
+			const tmpRaw = await this.files.read(tmpPath);
+			const rec = tmpRaw === null ? null : this.parse(tmpRaw);
+			if (!rec) return { record: null, corrupt: false };
+			try {
+				await this.files.rename(tmpPath, path);
+			} catch {
+				// promotion is best-effort
+			}
+			return { record: rec, corrupt: false };
 		}
-		const rec = parsed as ConversationRecord | null;
-		if (!rec || typeof rec !== "object" || rec.version !== 1 || !Array.isArray(rec.messages)) {
-			await this.files.rename(path, this.path(id, ".corrupt.json"));
+		const rec = this.parse(raw);
+		if (!rec) {
+			try {
+				await this.files.rename(path, this.path(id, ".corrupt.json"));
+			} catch {
+				// quarantine is best-effort
+			}
 			return { record: null, corrupt: true };
 		}
 		return { record: rec, corrupt: false };

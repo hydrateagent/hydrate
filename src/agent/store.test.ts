@@ -123,6 +123,40 @@ describe("ConversationStore", () => {
 		expect(files.files.get(`${DIR}/c1.json`)).toBe(before);
 	});
 
+	it("recovers a valid orphaned tmp and promotes it", async () => {
+		const files = new MemFiles();
+		const rec = newRecord("c1", "m", "s");
+		files.files.set(`${DIR}/c1.json.tmp`, JSON.stringify(rec));
+		const res = await new ConversationStore(files, DIR).load("c1");
+		expect(res).toEqual({ record: rec, corrupt: false });
+		expect(files.files.has(`${DIR}/c1.json`)).toBe(true);
+		expect(files.files.has(`${DIR}/c1.json.tmp`)).toBe(false);
+	});
+
+	it("ignores an invalid orphaned tmp", async () => {
+		const files = new MemFiles();
+		files.files.set(`${DIR}/c1.json.tmp`, "{trunc");
+		expect(await new ConversationStore(files, DIR).load("c1")).toEqual({ record: null, corrupt: false });
+	});
+
+	it("never lets tmp override an existing json", async () => {
+		const files = new MemFiles();
+		const good = newRecord("c1", "m", "good");
+		files.files.set(`${DIR}/c1.json`, JSON.stringify(good));
+		files.files.set(`${DIR}/c1.json.tmp`, JSON.stringify(newRecord("c1", "m", "tmp")));
+		const res = await new ConversationStore(files, DIR).load("c1");
+		expect(res.record).toEqual(good);
+	});
+
+	it("still reports corrupt when quarantine rename fails", async () => {
+		const files = new MemFiles();
+		files.files.set(`${DIR}/c1.json`, "{bad");
+		files.rename = async () => {
+			throw new Error("locked");
+		};
+		expect(await new ConversationStore(files, DIR).load("c1")).toEqual({ record: null, corrupt: true });
+	});
+
 	it("deletes a conversation", async () => {
 		const files = new MemFiles();
 		const store = new ConversationStore(files, DIR);
