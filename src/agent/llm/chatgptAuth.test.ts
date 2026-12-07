@@ -47,8 +47,8 @@ function formOf(init: RequestInit | undefined): URLSearchParams {
 }
 
 describe("newHostId", () => {
-	it("returns a uuid", () => {
-		expect(newHostId()).toMatch(/^[0-9a-f-]{36}$/);
+	it("returns a urn:uuid", () => {
+		expect(newHostId()).toMatch(/^urn:uuid:[0-9a-f-]{36}$/);
 	});
 });
 

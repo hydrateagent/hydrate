@@ -51,7 +51,7 @@ export class ChatgptAuthError extends Error {
 }
 
 export function newHostId(): string {
-	return randomUUID();
+	return `urn:uuid:${randomUUID()}`;
 }
 
 function base64url(buf: Buffer): string {
