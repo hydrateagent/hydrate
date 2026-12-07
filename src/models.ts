@@ -41,10 +41,13 @@ export interface ModelOption {
 
 const isOpenai = (id: string) => id.startsWith("gpt-");
 
+/** True when the ChatGPT plan is the OpenAI source but its model list has not loaded. */
+const planListEmpty = (s: ModelSettings) => s.openaiSource === "chatgptPlan" && s.chatgptPlanModels.length === 0;
+
 /**
  * Picker entries. With the ChatGPT plan, OpenAI entries are the plan's
- * models (gpt- slugs only, labelled by display name); Anthropic and Google
- * entries do not change.
+ * models (gpt- slugs only, labelled by display name); until the plan list
+ * loads, the built-in gpt ids. Anthropic and Google entries do not change.
  */
 export function modelOptions(s: ModelSettings): ModelOption[] {
 	const builtIn = (id: string): ModelOption => ({
@@ -53,7 +56,7 @@ export function modelOptions(s: ModelSettings): ModelOption[] {
 	});
 	const others = ALLOWED_MODELS.filter((id) => !isOpenai(id)).map(builtIn);
 	const openai =
-		s.openaiSource === "chatgptPlan"
+		s.openaiSource === "chatgptPlan" && !planListEmpty(s)
 			? s.chatgptPlanModels
 					.filter((m) => isOpenai(m.slug))
 					.map((m) => ({ id: m.slug, label: m.displayName }))
@@ -65,10 +68,16 @@ export function isAllowedModel(s: ModelSettings, id: string): boolean {
 	return modelOptions(s).some((o) => o.id === id);
 }
 
-/** The saved model if the picker offers it; otherwise gpt-6-luna, else the first entry. */
+/**
+ * The saved model if the picker offers it; otherwise gpt-6-luna, else the
+ * first entry. While the plan list is empty, a saved gpt id is kept and any
+ * other unknown id becomes gpt-6-luna, so the chat never moves to another
+ * provider; the plan's token keeper then reports that sign-in is needed.
+ */
 export function validSelectedModel(s: ModelSettings): string {
 	const options = modelOptions(s);
 	if (options.some((o) => o.id === s.selectedModel)) return s.selectedModel;
+	if (planListEmpty(s)) return isOpenai(s.selectedModel) ? s.selectedModel : DEFAULT_MODEL;
 	if (options.some((o) => o.id === DEFAULT_MODEL)) return DEFAULT_MODEL;
 	return options[0]?.id ?? DEFAULT_MODEL;
 }

@@ -63,9 +63,21 @@ describe("selected-model validation", () => {
 		});
 		expect(validSelectedModel(s)).toBe("gpt-6.2-sol");
 	});
-	it("falls back to the first allowed model when the plan list is empty", () => {
+	it("keeps the saved gpt selection while the plan list is empty", () => {
 		const s = settings({ openaiSource: "chatgptPlan", selectedModel: "gpt-6-astra", chatgptPlanModels: [] });
-		expect(validSelectedModel(s)).toBe("claude-opus-5-5");
+		expect(validSelectedModel(s)).toBe("gpt-6-astra");
+	});
+	it("keeps a saved plan-only slug while the plan list is empty", () => {
+		const s = settings({ openaiSource: "chatgptPlan", selectedModel: "gpt-6.2-sol", chatgptPlanModels: [] });
+		expect(validSelectedModel(s)).toBe("gpt-6.2-sol");
+	});
+	it("uses gpt-6-luna, not another provider, when the plan list is empty and the saved id is unknown", () => {
+		const s = settings({ openaiSource: "chatgptPlan", selectedModel: "retired-model", chatgptPlanModels: [] });
+		expect(validSelectedModel(s)).toBe("gpt-6-luna");
+	});
+	it("lists the built-in gpt ids while the plan list is empty", () => {
+		const ids = modelOptions(settings({ openaiSource: "chatgptPlan", chatgptPlanModels: [] })).map((o) => o.id);
+		expect(ids.filter((id) => id.startsWith("gpt-"))).toEqual(["gpt-6-luna", "gpt-6-sol", "gpt-6-astra"]);
 	});
 	it("keeps a non-OpenAI selection when the source changes", () => {
 		expect(validSelectedModel(settings({ openaiSource: "chatgptPlan", selectedModel: "claude-sonnet-5" }))).toBe(
