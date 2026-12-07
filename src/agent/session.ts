@@ -1,4 +1,4 @@
-import { generateText, type ModelMessage, type UserContent } from "ai";
+import { streamText, type ModelMessage, type UserContent } from "ai";
 import type { BackendToolCall, ContextStatus, ToolResult } from "../components/HydrateView/backendTypes";
 import type { MCPToolSchemaWithMetadata } from "../mcp/MCPServerManager";
 import { getModelDefaults, type TokenLimitOverrides } from "../modelLimits";
@@ -11,6 +11,7 @@ import { CONTRACT } from "./contract";
 import { resolveContextLimits } from "./limits";
 import { classifyProviderError, isAbortError } from "./llm/errors";
 import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOptionsFor, type ApiKeys } from "./llm/providers";
+import { streamToText } from "./oneShot";
 import { buildSystemPrompt } from "./prompts";
 import { runStep, type StepResult } from "./step";
 import { newRecord, seedFromTurns, type ConversationRecord, type ConversationStore } from "./store";
@@ -157,7 +158,7 @@ export class AgentSession {
 
 		const summarize = async (prompt: string, transcript: string, sig: AbortSignal): Promise<string> => {
 			const id = pickSummarizer(modelId);
-			const r = await generateText({
+			const r = streamText({
 				model: getModel(id, keys),
 				system: prompt,
 				prompt: transcript,
@@ -165,8 +166,9 @@ export class AgentSession {
 				abortSignal: sig,
 				providerOptions: providerOptionsFor(id),
 				maxRetries: 2,
+				onError: () => {},
 			});
-			return r.text;
+			return streamToText(r, sig);
 		};
 
 		for (;;) {

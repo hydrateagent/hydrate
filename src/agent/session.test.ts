@@ -277,19 +277,14 @@ describe("AgentSession", () => {
 	it("autocompact replaces history with summary", async () => {
 		const model = scripted([{ text: "ok" }]);
 		const summarizer = new MockLanguageModelV4({
-			doGenerate: async () => ({
-				content: [{ type: "text", text: "- did things" }],
-				finishReason: { unified: "stop", raw: "stop" },
-				usage: usage(),
-				warnings: [],
-			}),
+			doStream: async () => ({ stream: convertArrayToReadableStream(stepChunks({ text: "- did things" }) as never[]) }),
 		});
 		const { store, deps, getModel } = setup({ model, summarizer, overrides: { input: 40_000, output: 1_000 } });
 		await seed(store, "ac", heavyHistory(10), { lastUsage: { inputTokens: 39_000, outputTokens: 0 } });
 		const s = await AgentSession.open(deps, "ac", {});
 		await s.send({ text: "continue" }, hooks().h, signal());
 		expect(getModel).toHaveBeenCalledWith("gpt-6-luna", expect.anything());
-		const call = summarizer.doGenerateCalls[0];
+		const call = summarizer.doStreamCalls[0];
 		expect(json(call.prompt)).toContain(CONTRACT.summarizationPrompt.slice(0, 40));
 		expect(call.maxOutputTokens).toBe(32_768);
 		expect((call.providerOptions as { openai?: { store?: boolean } } | undefined)?.openai?.store).toBe(false);
@@ -312,7 +307,7 @@ describe("AgentSession", () => {
 			{ text: "again", usage: big },
 		]);
 		const summarizer = new MockLanguageModelV4({
-			doGenerate: async () => {
+			doStream: async () => {
 				throw new Error("summarizer down");
 			},
 		});
@@ -321,10 +316,10 @@ describe("AgentSession", () => {
 		const s = await AgentSession.open(deps, "br", {});
 		await s.send({ text: "continue" }, hooks().h, signal());
 		expect(model.doStreamCalls.length).toBe(4);
-		expect(summarizer.doGenerateCalls.length).toBe(3); // 4th iteration skipped: breaker open
+		expect(summarizer.doStreamCalls.length).toBe(3); // 4th iteration skipped: breaker open
 		expect((await saved(store, "br")).contextMeta.compactFailures).toBe(3);
 		await s.send({ text: "more" }, hooks().h, signal());
-		expect(summarizer.doGenerateCalls.length).toBe(4); // reset by the new send
+		expect(summarizer.doStreamCalls.length).toBe(4); // reset by the new send
 		expect((await saved(store, "br")).contextMeta.compactFailures).toBe(1);
 	});
 
@@ -350,7 +345,7 @@ describe("AgentSession", () => {
 	it("compact failure count survives a failed turn", async () => {
 		const model = scripted([new APICallError({ message: "rate limit exceeded", url: "x", requestBodyValues: {}, statusCode: 429, isRetryable: false })]);
 		const summarizer = new MockLanguageModelV4({
-			doGenerate: async () => {
+			doStream: async () => {
 				throw new Error("down");
 			},
 		});
