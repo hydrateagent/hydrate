@@ -56,74 +56,6 @@ export async function toolReadFile(
 }
 
 /**
- * Applies the final content to a file within the Obsidian vault.
- * @param app - The Obsidian App instance.
- * @param path - The vault path to the file.
- * @param final_content - The complete new content for the file.
- * @param instructions - Description of the change (for logging).
- * @returns A success message string.
- * @throws Error if the file is not found, not a file, or writing fails.
- */
-export async function toolEditFile(
-	app: App,
-	path: string,
-	final_content: string,
-	_instructions: string,
-): Promise<string> {
-	const initialNormalizedPath = path.startsWith("./")
-		? path.substring(2)
-		: path;
-	const finalNormalizedPath = normalizePath(initialNormalizedPath);
-	const file = app.vault.getAbstractFileByPath(finalNormalizedPath);
-
-	// Check if file exists before deciding create vs modify
-	if (!file) {
-		// File does not exist, create it
-		try {
-			await app.vault.create(finalNormalizedPath, final_content);
-			const successMsg = `Successfully created file ${finalNormalizedPath}`;
-			new Notice(successMsg);
-			return successMsg;
-		} catch (error: unknown) {
-			devLog.error(
-				`Error during vault.create for ${finalNormalizedPath}:`,
-				error,
-			);
-			const errorMessage =
-				error instanceof Error ? error.message : "Unknown error";
-			throw new Error(
-				`Failed to create file ${finalNormalizedPath}: ${errorMessage}`,
-			);
-		}
-	} else if (file instanceof TFile) {
-		// File exists, modify it
-		try {
-			// Here we are overwriting the file's full contents regardless of its previous
-			// contents.  This is necessary for the Agent to make fixes in certain cases.
-			await app.vault.modify(file, final_content);
-			const successMsg = `Successfully overwrote file content of ${finalNormalizedPath}`;
-			new Notice(successMsg);
-			return successMsg;
-		} catch (error: unknown) {
-			devLog.error(
-				`Error during vault.modify for ${finalNormalizedPath}:`,
-				error,
-			);
-			const errorMessage =
-				error instanceof Error ? error.message : "Unknown error";
-			throw new Error(
-				`Failed to write new content to ${finalNormalizedPath}: ${errorMessage}`,
-			);
-		}
-	} else {
-		// Path exists but is not a file (e.g., a folder)
-		throw new Error(
-			`Path exists but is not a file: ${finalNormalizedPath}`,
-		);
-	}
-}
-
-/**
  * Replaces the first occurrence of a specific selection within a file.
  * @param app - The Obsidian App instance.
  * @param path - The vault path to the file.
@@ -346,7 +278,7 @@ export async function applyPatchesToFile(
 
 /**
  * Reads an image file from the vault and returns it as a structured
- * image result (base64 data + mime type) for the backend to consume.
+ * image result (base64 data + mime type) for the agent to consume.
  * @param app - The Obsidian App instance.
  * @param path - The vault path to the image file.
  * @throws Error if the extension is unsupported, the file is not found,
@@ -388,7 +320,7 @@ export async function toolReadImage(
 
 /**
  * Fetches an image from a URL and returns it as a structured image
- * result (base64 data + mime type) for the backend to consume.
+ * result (base64 data + mime type) for the agent to consume.
  * @param url - The http(s) URL to fetch.
  * @param requester - Injected request function (defaults to Obsidian's
  *   requestUrl); overridable in tests.

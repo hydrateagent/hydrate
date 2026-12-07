@@ -42,3 +42,26 @@ and `getSettingDefinitions` does not exist; both arrive in 1.13.0 and will add
 warnings when the floating spec picks it up.
 
 **Always run `npm ci`, not `npm install`, before comparing lint counts.**
+
+## Intentional warnings
+
+These warnings stay in `npm run lint` output on purpose.
+
+- `obsidianmd/ui/sentence-case` on `src/settings/HydrateSettingTab.ts` (the
+  "Keys are saved in this vault's plugin data … They are never sent to
+  Hydrate." description): the rule wants "hydrate" lowercase; the product name
+  is capitalised in the shipped copy.
+- `obsidianmd/prefer-window-timers` in `src/agent/llm/nodeFetch.ts` and its
+  test: the module runs on Node's `http`/`https` and in vitest's node
+  environment, where `window` does not exist. It is never loaded in a popout
+  window context.
+- `@typescript-eslint/no-deprecated` in `src/agent/step.ts` and
+  `src/agent/sdkSmoke.test.ts`: `fullStream` and `response` are the AI SDK
+  surface the agent loop is built and tested against.
+
+## Node imports in `nodeFetch.ts`
+
+`src/agent/llm/nodeFetch.ts` imports `http` and `https`. The plugin declares
+`isDesktopOnly: true` in `manifest.json`, so Node built-ins are available at
+runtime. `obsidianmd/no-nodejs-modules` does not flag these imports at the
+pinned plugin version.

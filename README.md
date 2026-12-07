@@ -8,29 +8,25 @@
 
 ---
 
-## ⚠️ Important Disclosures
+## Free and open source
 
-**Please read these important requirements before installing:**
+Hydrate is free and open source under the [Apache License 2.0](LICENSE). The agent runs inside Obsidian on your desktop. There is no Hydrate server, no account, no subscription and no telemetry.
 
-- **💳 Payment Required:** Full access to Hydrate requires a paid subscription
-- **👤 Account Required:** You must create an account to use all features
-- **🌐 Network Use:** This plugin connects to remote AI services to provide intelligent features
-- **📊 Telemetry:** Anonymous usage analytics are collected **server-side** when you use the Hydrate backend. The plugin itself contains no client-side telemetry.
-- **🔒 Closed Source:** This plugin is Apache 2 licensed, but relies on proprietary server side code for functionality.
+### Bring your own key
 
-### Remote Services Used
+Hydrate uses your own API key for OpenAI, Anthropic or Google. Add the key in the plugin settings and choose a model.
 
-Hydrate connects to the following remote services to provide AI-powered features:
+### Network use
 
-- **Hydrate AI Backend:** Processes your queries and provides intelligent responses
-- **Third-party AI APIs:** For advanced language processing and content generation
-- **Analytics Services:** For anonymous usage tracking and service improvement
+- Prompts, chat history and any vault content the agent reads are sent directly to the model provider you choose.
+- Embeddings are sent to the embedding endpoint you configure (a local server such as LM Studio keeps them on your machine).
+- Image URLs the agent fetches are downloaded directly from their hosts.
+- MCP servers you configure receive the tool calls and data the agent sends to them.
+- No other network requests are made.
 
-These connections are necessary to deliver the core AI functionality that makes Hydrate intelligent and responsive to your needs.
+### Desktop only
 
-### Privacy & Data Handling
-
-Your privacy is important to us. Please review our [Privacy Policy](https://hydrateagent.com/privacy/) to understand how your data is collected, used, and protected when using Hydrate.
+Hydrate runs on Obsidian desktop. Mobile is not supported.
 
 ---
 
@@ -54,8 +50,6 @@ Hydrate transforms your Obsidian vault into an intelligent knowledge companion. 
 2. Search for `Hydrate`
 3. Click **Install** and then **Enable**
 
-Or visit [hydrateagent.com/install](https://hydrateagent.com/install) for detailed instructions.
-
 ---
 
 ## 🛠 Key Features
@@ -67,7 +61,7 @@ Or visit [hydrateagent.com/install](https://hydrateagent.com/install) for detail
 -   **Idea Development:** Brainstorm, expand, and refine your thoughts
 -   **Research Assistant:** Synthesize information, generate literature reviews, and identify knowledge gaps
 -   **Writing Assistant:** Get suggestions, expand on ideas, and create structured documents
--   **Privacy First:** Your notes stay local unless you explicitly use cloud AI services with your own API keys
+-   **Privacy First:** Your notes go only to the model provider you choose, using your own API key
 
 ---
 
@@ -110,4 +104,4 @@ Once indexed, Hydrate will suggest relevant notes during chat and you can search
 
 ## 📝 License
 
-Apache 2
+[Apache License 2.0](LICENSE)

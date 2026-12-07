@@ -10,17 +10,13 @@ export default [
 			"dist/**",
 			"views/**",
 			"coverage/**",
+			"scripts/**", // dev-only live smoke script; prints to console by design
 		],
 	},
 	...obsidianmd.configs.recommended,
 	{
 		files: ["**/*.ts", "**/*.tsx"],
 		languageOptions: {
-			globals: {
-				// Injected by esbuild's define at build time. Declared for
-				// TypeScript in src/globals.d.ts, which ESLint does not read.
-				__HYDRATE_DEV__: "readonly",
-			},
 			parserOptions: {
 				projectService: true,
 				tsconfigRootDir: import.meta.dirname,

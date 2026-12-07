@@ -17,13 +17,13 @@ import { RuleEditModal } from "./RuleEditModal"; // <<< IMPORT NEW MODAL
 import { MCPServersConfigModal } from "./MCPServerEditModal";
 import { devLog } from "../utils/logger";
 import { getErrorMessage } from "../utils/errors";
+import type { ApiKeys, Provider } from "../agent/llm/providers";
+import { providerOf } from "../agent/llm/providers";
 import {
-	parseJsonResponse,
-	type ApiErrorBody,
-	type LicenseInfo,
-	type RegistrationQuota,
-} from "./licenseTypes";
-import { httpRequest } from "../utils/httpClient";
+	keyFormatWarning,
+	modelKeyWarning,
+	PROVIDER_LABEL,
+} from "../agent/llm/keys";
 import { MCPServerSettingsModal } from "./MCPServerSettingsModal"; // <<< IMPORT MCP SERVER MODAL
 // Settings styles are now compiled into styles.css via hydrate-styles.css
 import {
@@ -37,6 +37,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 	plugin: HydratePlugin;
 	startIndexingButton: ButtonComponent | null = null;
 	private mcpServersContainer: HTMLElement | null = null;
+	private modelKeyWarningEl: HTMLElement | null = null;
 	private serverStatusListeners = new Map<
 		string,
 		(...args: unknown[]) => void
@@ -106,14 +107,72 @@ export class HydrateSettingTab extends PluginSettingTab {
 		this.serverStatusListeners.clear();
 	}
 
-	private isDevelopmentMode(): boolean {
-		// Only use the build-time NODE_ENV
-		return process.env.NODE_ENV === "development";
+	private apiKeys(): ApiKeys {
+		const { settings } = this.plugin;
+		return {
+			openai: settings.openaiApiKey,
+			anthropic: settings.anthropicApiKey,
+			google: settings.googleApiKey,
+		};
 	}
 
-	private getBackendUrl(): string {
-		// Use the plugin's getBackendUrl method for consistent behavior
-		return this.plugin.getBackendUrl();
+	// Shows or hides the warning under the Default model dropdown for the
+	// currently selected model and saved keys.
+	private updateModelKeyWarning(): void {
+		const el = this.modelKeyWarningEl;
+		if (!el) return;
+		const warning = modelKeyWarning(
+			this.plugin.getSelectedModel(),
+			this.apiKeys(),
+		);
+		el.setText(warning ?? "");
+		el.toggle(warning !== null);
+	}
+
+	// One provider API key field. The input is a password field with a
+	// show/hide button. A key that does not look like the provider's
+	// format replaces the description with a warning (saving is never
+	// blocked). Each edit also refreshes the default-model warning in place.
+	private renderApiKeyField(
+		containerEl: HTMLElement,
+		opts: {
+			provider: Provider;
+			settingKey: "openaiApiKey" | "anthropicApiKey" | "googleApiKey";
+			name: string;
+			desc: string;
+		},
+	): void {
+		const setting = new Setting(containerEl).setName(opts.name);
+		const showDescription = (key: string) => {
+			const warning = keyFormatWarning(opts.provider, key);
+			setting.setDesc(warning ?? opts.desc);
+			setting.descEl.toggleClass("mod-warning", warning !== null);
+		};
+		showDescription(this.plugin.settings[opts.settingKey]);
+
+		setting.addText((text) => {
+			let visible = false;
+			text.setPlaceholder("API key")
+				.setValue(this.plugin.settings[opts.settingKey])
+				.onChange(async (value) => {
+					this.plugin.settings[opts.settingKey] = value.trim();
+					showDescription(value);
+					this.updateModelKeyWarning();
+					await this.plugin.saveSettings();
+				});
+			text.inputEl.type = "password";
+			// Add flat eye icon button
+			const eyeBtn = createEl("button");
+			eyeBtn.type = "button";
+			eyeBtn.addClass("hydrate-eye-button");
+			eyeBtn.appendChild(document.createTextNode("\u{1F441}"));
+			eyeBtn.onclick = (e) => {
+				e.preventDefault();
+				visible = !visible;
+				text.inputEl.type = visible ? "text" : "password";
+			};
+			text.inputEl.parentElement?.appendChild(eyeBtn);
+		});
 	}
 
 	// Renders one numeric override field (input or output) for the
@@ -199,7 +258,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 			.addDropdown((dropdown) => {
 				// Add options dynamically from the allowed list
 				ALLOWED_MODELS.forEach((modelName) => {
-					dropdown.addOption(modelName, modelName);
+					dropdown.addOption(
+						modelName,
+						`${modelName} (${PROVIDER_LABEL[providerOf(modelName)]})`,
+					);
 				});
 
 				dropdown
@@ -213,6 +275,11 @@ export class HydrateSettingTab extends PluginSettingTab {
 						this.display();
 					});
 			});
+
+		this.modelKeyWarningEl = containerEl.createEl("p", {
+			cls: "setting-item-description mod-warning",
+		});
+		this.updateModelKeyWarning();
 
 		const selectedModelDefaults = getModelDefaults(
 			this.plugin.getSelectedModel(),
@@ -230,56 +297,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 			defaultValue: selectedModelDefaults.output,
 		});
 
-		// Only show backend URL in development mode
-		if (this.isDevelopmentMode()) {
-			new Setting(containerEl)
-				.setName("Backend URL")
-				.setDesc(
-					"URL of the Hydrate agent backend (e.g., http://localhost:8000). In production, this is hardcoded to https://api.hydrateagent.com/",
-				)
-				.addText((text) => {
-					text.setPlaceholder("URL")
-						.setValue(this.plugin.settings.backendUrl)
-						.onChange(async (value) => {
-							const trimmedValue = value
-								.trim()
-								.replace(/\/$/, ""); // Trim and remove trailing slash
-							if (
-								trimmedValue === "" ||
-								trimmedValue.startsWith("http://") ||
-								trimmedValue.startsWith("https://")
-							) {
-								this.plugin.settings.backendUrl = trimmedValue;
-								await this.plugin.saveSettings();
-								text.inputEl.removeClass("hydrate-input-error");
-							} else {
-								// Keep the invalid value in the input for correction, but don't save it.
-								// Show persistent error styling instead of notice spam.
-								text.inputEl.addClass("hydrate-input-error");
-							}
-						});
-					// Add input listener to clear error on valid input
-					text.inputEl.addEventListener("input", () => {
-						const trimmedValue = text.inputEl.value
-							.trim()
-							.replace(/\/$/, "");
-						if (
-							trimmedValue === "" ||
-							trimmedValue.startsWith("http://") ||
-							trimmedValue.startsWith("https://")
-						) {
-							text.inputEl.removeClass("hydrate-input-error");
-						} else {
-							text.inputEl.addClass("hydrate-input-error");
-						}
-					});
-				});
-		}
-
 		new Setting(containerEl)
 			.setName("Send vault instructions")
 			.setDesc(
-				"On new conversations, send the contents of HYDRATE.md from the vault root as standing instructions for the agent.",
+				"On new conversations, include HYDRATE.md from the vault root in the agent's instructions.",
 			)
 			.addToggle((toggle) =>
 				toggle
@@ -307,7 +328,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Stream responses")
 			.setDesc(
-				"Show the agent's reply as it's generated instead of waiting for the full response. Falls back to the normal behavior if the server doesn't support streaming.",
+				"Show the agent's reply as it is generated instead of waiting for the full response.",
 			)
 			.addToggle((toggle) =>
 				toggle
@@ -318,166 +339,34 @@ export class HydrateSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		// --- BYOK SUBSCRIPTION SETTINGS ---
-		new Setting(containerEl)
-			.setName("Subscription & API keys")
-			.setHeading();
-
-		// Subscription Status Display
-		const subscriptionStatusSection = containerEl.createDiv({
-			cls: "hydrate-subscription-status",
-		});
-
-		if (this.plugin.settings.licenseKey) {
-			new Setting(subscriptionStatusSection)
-				.setName("Subscription status")
-				.setHeading();
-			const statusDiv = subscriptionStatusSection.createDiv({
-				cls: "hydrate-subscription-status-display",
-			});
-			statusDiv.createEl("p", { text: "Loading subscription status..." });
-			void this.loadSubscriptionStatus(statusDiv);
-		} else {
-			new Setting(subscriptionStatusSection)
-				.setName("Current tier: free")
-				.setHeading();
-			const freeInfoDiv = subscriptionStatusSection.createDiv({
-				cls: "hydrate-subscription-info",
-			});
-			freeInfoDiv.createEl("p", {
-				text: "You're currently using the free tier. Configure your API keys below to get started, or upgrade to a paid tier for advanced features.",
-				cls: "hydrate-subscription-description",
-			});
-
-			const featuresList = freeInfoDiv.createEl("ul", {
-				cls: "hydrate-free-features-list",
-			});
-			featuresList.createEl("li", {
-				text: "✓ basic AI chat with your own API keys",
-			});
-			featuresList.createEl("li", {
-				text: "✓ file operations and editing",
-			});
-			featuresList.createEl("li", {
-				text: "✗ server integrations (pro+)",
-			});
-			featuresList.createEl("li", {
-				text: "✗ advanced file operations (pro+)",
-			});
-			featuresList.createEl("li", { text: "✗ priority support (pro+)" });
-		}
-
-		new Setting(containerEl)
-			.setName("License key")
-			.setDesc(
-				"Enter your license key for paid subscriptions. Leave empty for free tier.",
-			)
-			.addText((text) =>
-				text
-					.setPlaceholder("Enter your license key")
-					.setValue(this.plugin.settings.licenseKey)
-					.onChange(async (value) => {
-						this.plugin.settings.licenseKey = value.trim();
-						await this.plugin.saveSettings();
-						// Refresh the display to show/hide subscription status
-						this.display();
-					}),
-			);
-		// Add a link to the Hydrate home page for subscriptions
-		const licenseLink = createEl("a");
-		licenseLink.href = "https://hydrateagent.com";
-		licenseLink.target = "_blank";
-		licenseLink.rel = "noopener noreferrer";
-		licenseLink.addClass("hydrate-license-link");
-		licenseLink.textContent =
-			"Get a subscription or manage your license at hydrateagent.com";
-		containerEl.appendChild(licenseLink);
+		// --- API keys ---
+		new Setting(containerEl).setName("API keys").setHeading();
 
 		const apiKeysDesc = containerEl.createEl("p", {
-			text: "Configure your API keys. These are sent securely but never stored permanently.",
+			text: "Keys are saved in this vault's plugin data and sent only to the provider you pick. They are never sent to Hydrate.",
 			cls: "setting-item-description",
 		});
 		apiKeysDesc.addClass("hydrate-api-keys-desc");
 
-		new Setting(containerEl)
-			.setName("OpenAI key")
-			.setDesc("Required for GPT models.")
-			.addText((text) => {
-				let visible = false;
-				text.setPlaceholder("API key")
-					.setValue(this.plugin.settings.openaiApiKey)
-					.onChange(async (value) => {
-						this.plugin.settings.openaiApiKey = value.trim();
-						await this.plugin.saveSettings();
-					});
-				text.inputEl.type = "password";
-				// Add flat eye icon button
-				const eyeBtn = createEl("button");
-				eyeBtn.type = "button";
-				eyeBtn.addClass("hydrate-eye-button");
-				const eyeChar = document.createTextNode("\u{1F441}");
-				eyeBtn.appendChild(eyeChar);
-				eyeBtn.onclick = (e) => {
-					e.preventDefault();
-					visible = !visible;
-					text.inputEl.type = visible ? "text" : "password";
-				};
-				text.inputEl.parentElement?.appendChild(eyeBtn);
-			});
-
-		new Setting(containerEl)
-			.setName("Anthropic key")
-			.setDesc("Required for Claude models.")
-			.addText((text) => {
-				let visible = false;
-				text.setPlaceholder("API key")
-					.setValue(this.plugin.settings.anthropicApiKey)
-					.onChange(async (value) => {
-						this.plugin.settings.anthropicApiKey = value.trim();
-						await this.plugin.saveSettings();
-					});
-				text.inputEl.type = "password";
-				// Add flat eye icon button
-				const eyeBtn = createEl("button");
-				eyeBtn.type = "button";
-				eyeBtn.addClass("hydrate-eye-button");
-				const eyeChar2 = document.createTextNode("\u{1F441}");
-				eyeBtn.appendChild(eyeChar2);
-				eyeBtn.onclick = (e) => {
-					e.preventDefault();
-					visible = !visible;
-					text.inputEl.type = visible ? "text" : "password";
-				};
-				text.inputEl.parentElement?.appendChild(eyeBtn);
-			});
-
-		new Setting(containerEl)
-			.setName("Google key")
-			.setDesc("Required for Gemini models.")
-			.addText((text) => {
-				let visible = false;
-				text.setPlaceholder("API key")
-					.setValue(this.plugin.settings.googleApiKey)
-					.onChange(async (value) => {
-						this.plugin.settings.googleApiKey = value.trim();
-						await this.plugin.saveSettings();
-					});
-				text.inputEl.type = "password";
-				// Add flat eye icon button
-				const eyeBtn = createEl("button");
-				eyeBtn.type = "button";
-				eyeBtn.addClass("hydrate-eye-button");
-				const eyeChar3 = document.createTextNode("\u{1F441}");
-				eyeBtn.appendChild(eyeChar3);
-				eyeBtn.onclick = (e) => {
-					e.preventDefault();
-					visible = !visible;
-					text.inputEl.type = visible ? "text" : "password";
-				};
-				text.inputEl.parentElement?.appendChild(eyeBtn);
-			});
-
-		// --- END BYOK SUBSCRIPTION SETTINGS ---
+		this.renderApiKeyField(containerEl, {
+			provider: "openai",
+			settingKey: "openaiApiKey",
+			name: "OpenAI key",
+			desc: "Required for GPT models.",
+		});
+		this.renderApiKeyField(containerEl, {
+			provider: "anthropic",
+			settingKey: "anthropicApiKey",
+			name: "Anthropic key",
+			desc: "Required for Claude models.",
+		});
+		this.renderApiKeyField(containerEl, {
+			provider: "google",
+			settingKey: "googleApiKey",
+			name: "Google key",
+			desc: "Required for Gemini models.",
+		});
+		// --- End API keys ---
 
 		// --- Format & context registry section ---
 		const formatRegistrySection = containerEl.createDiv(
@@ -645,7 +534,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 			});
 
 		mcpServersSection.createEl("p", {
-			text: "Configure servers to extend capabilities. Only available with paid plans.",
+			text: "Configure servers to extend the agent's tools.",
 			cls: "setting-item-description",
 		});
 
@@ -1498,331 +1387,5 @@ export class HydrateSettingTab extends PluginSettingTab {
 		this.plugin.settings.mcpServers[index] = updatedServer;
 		void this.plugin.saveSettings();
 		this.display(); // Refresh the entire display
-	}
-
-	// --- BYOK Subscription Status Methods ---
-	private async loadSubscriptionStatus(statusDiv: HTMLElement) {
-		try {
-			const response = await this.makeApiCall(
-				`${this.getBackendUrl()}/subscriptions/license/${
-					this.plugin.settings.licenseKey
-				}/status`,
-				{},
-			);
-
-			if (!response.ok) {
-				statusDiv.empty();
-				statusDiv.createEl("p", {
-					text: `Error loading subscription status: ${response.status}`,
-					cls: "hydrate-error-message",
-				});
-				return;
-			}
-
-			const licenseInfo = await parseJsonResponse<LicenseInfo>(response);
-			const tierName = licenseInfo.tier?.toUpperCase() ?? "UNKNOWN";
-			// Prefer the backend's computed lifecycle status (active /
-			// expired / inactive); fall back to the is_active flag for
-			// older backends that don't send `status`.
-			const statusLabels: Record<string, string> = {
-				active: "Active",
-				expired: "Expired",
-				inactive: "Inactive",
-			};
-			const statusText =
-				(licenseInfo.status
-					? statusLabels[licenseInfo.status]
-					: undefined) ??
-				(licenseInfo.is_active ? "Active" : "Inactive");
-			// Style off the true lifecycle status, not the raw is_active flag
-			// (an expired-but-still-flagged-active key must not show green).
-			const isUsable =
-				licenseInfo.status !== undefined
-					? licenseInfo.status === "active"
-					: licenseInfo.is_active;
-			const statusClass = isUsable
-				? "hydrate-status-active"
-				: "hydrate-status-inactive";
-
-			statusDiv.empty();
-
-			// Create subscription status info container
-			const infoContainer = statusDiv.createDiv({
-				cls: "hydrate-subscription-status-info",
-			});
-
-			// Tier information
-			const tierP = infoContainer.createEl("p");
-			tierP.createEl("strong", { text: "Tier: " });
-			tierP.createSpan({
-				text: tierName,
-				cls: statusClass,
-			});
-
-			// Status information
-			const statusP = infoContainer.createEl("p");
-			statusP.createEl("strong", { text: "Status: " });
-			statusP.createSpan({
-				text: statusText,
-				cls: statusClass,
-			});
-
-			// Expiration information (if available)
-			if (licenseInfo.expires_at) {
-				const expiresP = infoContainer.createEl("p");
-				expiresP.createEl("strong", { text: "Expires: " });
-				expiresP.createSpan({
-					text: new Date(licenseInfo.expires_at).toLocaleDateString(),
-				});
-			}
-
-			// Create subscription features container
-			const featuresContainer = statusDiv.createDiv({
-				cls: "hydrate-subscription-features",
-			});
-			new Setting(featuresContainer)
-				.setName("Available features:")
-				.setHeading();
-
-			const featuresList = featuresContainer.createEl("ul");
-
-			// Add feature list items
-			featuresList.createEl("li", {
-				text: "✓ basic AI chat with your own API keys",
-			});
-			featuresList.createEl("li", {
-				text: "✓ file operations and editing",
-			});
-
-			const mcpIcon = licenseInfo.tier === "free" ? "✗" : "✓";
-			featuresList.createEl("li", {
-				text: `${mcpIcon} MCP server integrations`,
-			});
-
-			const advancedIcon = licenseInfo.tier === "free" ? "✗" : "✓";
-			featuresList.createEl("li", {
-				text: `${advancedIcon} advanced file operations`,
-			});
-
-			const imageIcon = licenseInfo.tier === "free" ? "✗" : "✓";
-			featuresList.createEl("li", {
-				text: `${imageIcon} image input support`,
-			});
-
-			const supportIcon = licenseInfo.tier === "free" ? "✗" : "✓";
-			featuresList.createEl("li", {
-				text: `${supportIcon} priority support`,
-			});
-
-			const customIcon = licenseInfo.tier === "max" ? "✓" : "✗";
-			featuresList.createEl("li", {
-				text: `${customIcon} custom integrations`,
-			});
-		} catch (error) {
-			statusDiv.empty();
-			statusDiv.createEl("p", {
-				text: `Error loading subscription status: ${getErrorMessage(error)}`,
-				cls: "hydrate-error-message",
-			});
-		}
-	}
-
-	// --- BYOK API Key Registration Methods ---
-	private async loadRegistrationStatus(statusDiv: HTMLElement) {
-		try {
-			const response = await this.makeApiCall(
-				`${this.getBackendUrl()}/subscriptions/license/${
-					this.plugin.settings.licenseKey
-				}/registration-quota`,
-				{},
-			);
-
-			if (!response.ok) {
-				statusDiv.empty();
-				statusDiv.createEl("p", {
-					text: `Error loading registration status: ${response.status}`,
-					cls: "hydrate-error-message",
-				});
-				return;
-			}
-
-			const quota = await parseJsonResponse<RegistrationQuota>(response);
-			statusDiv.empty();
-
-			statusDiv
-				.createEl("p")
-				.createEl("strong", { text: "Registration status:" });
-
-			const quotaList = statusDiv.createEl("ul");
-			const used = quota.registration_count ?? 0;
-			const max = quota.max_reregistrations ?? 0;
-			quotaList.createEl("li", {
-				text: `Re-registrations used: ${used} / ${max}`,
-			});
-			quotaList.createEl("li", {
-				text: `Quota resets: ${
-					quota.next_reset
-						? new Date(quota.next_reset).toLocaleDateString()
-						: "unknown"
-				}`,
-			});
-			quotaList.createEl("li", {
-				text: `Remaining: ${max - used}`,
-			});
-		} catch (error) {
-			statusDiv.empty();
-			statusDiv.createEl("p", {
-				text: `Error loading registration status: ${getErrorMessage(error)}`,
-				cls: "hydrate-error-message",
-			});
-		}
-	}
-
-	private handleAPIKeyReregistration(): void {
-		const modal = new (class extends Modal {
-			constructor(
-				app: App,
-				private settingsTab: HydrateSettingTab,
-			) {
-				super(app);
-			}
-
-			onOpen() {
-				const { contentEl } = this;
-				new Setting(contentEl)
-					.setName("Re-register API keys")
-					.setHeading();
-				contentEl.createEl("p", {
-					text: "Are you sure you want to re-register your API keys? This will revoke all previously registered keys and count against your annual quota.",
-				});
-
-				const buttonContainer = contentEl.createDiv({
-					cls: "hydrate-modal-button-container",
-				});
-				buttonContainer.addClass("hydrate-button-container");
-
-				const cancelButton = buttonContainer.createEl("button", {
-					text: "Cancel",
-				});
-				cancelButton.onclick = () => this.close();
-
-				new ButtonComponent(buttonContainer)
-					.setButtonText("Re-register keys")
-					.setCta()
-					.onClick(async () => {
-						await this.settingsTab.performAPIKeyReregistration();
-						this.close();
-					});
-			}
-
-			onClose() {
-				const { contentEl } = this;
-				contentEl.empty();
-			}
-		})(this.app, this);
-		modal.open();
-	}
-
-	private async performAPIKeyReregistration() {
-		try {
-			const apiKeys = {
-				openai: this.plugin.settings.openaiApiKey,
-				anthropic: this.plugin.settings.anthropicApiKey,
-				google: this.plugin.settings.googleApiKey,
-			};
-
-			// Filter out empty keys
-			const validKeys = Object.fromEntries(
-				Object.entries(apiKeys).filter(
-					([_, value]) => value && value.trim(),
-				),
-			);
-
-			if (Object.keys(validKeys).length === 0) {
-				new Notice(
-					"No API keys to register. Please configure your API keys first.",
-				);
-				return;
-			}
-
-			const response = await this.makeApiCall(
-				`${this.getBackendUrl()}/subscriptions/license/reregister-api-keys`,
-				{
-					license_key: this.plugin.settings.licenseKey,
-					api_keys: validKeys,
-					reason: "User initiated re-registration from plugin settings",
-				},
-			);
-
-			if (response.ok) {
-				new Notice("API keys re-registered successfully!");
-				// Refresh the status display
-				const statusDiv = document.querySelector(
-					".hydrate-registration-status",
-				) as HTMLElement;
-				if (statusDiv) {
-					await this.loadRegistrationStatus(statusDiv);
-				}
-			} else {
-				const error = await parseJsonResponse<ApiErrorBody>(response);
-				new Notice(
-					`Error re-registering API keys: ${
-						error.detail ?? response.statusText
-					}`,
-				);
-			}
-		} catch (error) {
-			new Notice(
-				`Error re-registering API keys: ${getErrorMessage(error)}`,
-			);
-		}
-	}
-
-	private async makeApiCall(url: string, data: unknown): Promise<Response> {
-		const headers: Record<string, string> = {
-			"Content-Type": "application/json",
-		};
-
-		// Add license key if available
-		if (this.plugin.settings.licenseKey) {
-			headers["X-License-Key"] = this.plugin.settings.licenseKey;
-		}
-
-		// Add user API keys
-		if (this.plugin.settings.openaiApiKey) {
-			headers["X-OpenAI-Key"] = this.plugin.settings.openaiApiKey;
-		}
-		if (this.plugin.settings.anthropicApiKey) {
-			headers["X-Anthropic-Key"] = this.plugin.settings.anthropicApiKey;
-		}
-		if (this.plugin.settings.googleApiKey) {
-			// Note: X-Google-Key gets stripped by Cloud Run, so we use X-Gemini-Key
-			headers["X-Gemini-Key"] = this.plugin.settings.googleApiKey;
-		}
-
-		try {
-			// Use httpRequest utility that handles localhost vs production
-			const response = await httpRequest(url, {
-				method: "POST",
-				headers,
-				body: JSON.stringify(data),
-			});
-
-			// Return a Response-like object that matches the fetch API
-			return {
-				ok: response.ok,
-				status: response.status,
-				json: async () => response.json(),
-			} as Response;
-		} catch (error) {
-			// Log the actual error for debugging
-			console.error("[Hydrate] API call failed:", url, error);
-			// Return a failed response object
-			return {
-				ok: false,
-				status: 0,
-				json: () => ({ error: String(error) }),
-			} as unknown as Response;
-		}
 	}
 }

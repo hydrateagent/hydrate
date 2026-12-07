@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendToolCall } from "./backendTypes";
-import { EDIT_TOOLS, partitionToolCalls, runNonEditToolCalls } from "./toolCallRunner";
+import { EDIT_TOOLS, partitionToolCalls, runEditToolCalls, runNonEditToolCalls } from "./toolCallRunner";
 import { MAX_TOOL_RESULT_CHARS } from "../../toolOutputLimits";
 import type { ImageToolResult } from "../../imageTools";
 
@@ -197,5 +197,118 @@ describe("runNonEditToolCalls", () => {
 
 		expect(results).toEqual([]);
 		expect(execute).not.toHaveBeenCalled();
+	});
+});
+
+describe("runNonEditToolCalls with an abort signal", () => {
+	it("runs no further calls once the signal is aborted and returns the finished results", async () => {
+		const ctrl = new AbortController();
+		const execute = vi.fn(async (call: BackendToolCall) => {
+			if (call.id === "a") ctrl.abort();
+			return `ok ${call.id}`;
+		});
+		const results = await runNonEditToolCalls(
+			[makeToolCall({ id: "a" }), makeToolCall({ id: "b" })],
+			execute,
+			ctrl.signal,
+		);
+		expect(execute).toHaveBeenCalledTimes(1);
+		expect(results.map((r) => r.id)).toEqual(["a"]);
+	});
+});
+
+describe("runEditToolCalls", () => {
+	const edit = (id: string) => makeToolCall({ id, tool: "editFile", params: { path: `${id}.md` } });
+
+	it("reviews then applies each call in order", async () => {
+		const review = vi.fn(async (call: BackendToolCall) => `reviewed ${call.id}`);
+		const apply = vi.fn(async (call: BackendToolCall, r: string) => ({ id: call.id, result: r }));
+		const results = await runEditToolCalls([edit("a"), edit("b")], { review, apply, cancelReview: vi.fn() });
+		expect(results).toEqual([
+			{ id: "a", result: "reviewed a" },
+			{ id: "b", result: "reviewed b" },
+		]);
+	});
+
+	it("abort while a review is pending: cancels the review, applies nothing, returns only finished results", async () => {
+		const ctrl = new AbortController();
+		let resolvePending: ((v: string) => void) | null = null;
+		const review = vi.fn((call: BackendToolCall) =>
+			call.id === "a"
+				? Promise.resolve("ok")
+				: new Promise<string>((resolve) => {
+						resolvePending = resolve;
+					}),
+		);
+		const apply = vi.fn(async (call: BackendToolCall, r: string) => ({ id: call.id, result: r }));
+		// The real cancel() resolves the pending review as "not applied".
+		const cancelReview = vi.fn(() => resolvePending?.("cancelled"));
+
+		const run = runEditToolCalls([edit("a"), edit("b"), edit("c")], {
+			review,
+			apply,
+			cancelReview,
+			signal: ctrl.signal,
+		});
+		await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(2));
+		ctrl.abort();
+		const results = await run;
+
+		expect(cancelReview).toHaveBeenCalledTimes(1);
+		expect(results.map((r) => r.id)).toEqual(["a"]);
+		expect(apply).toHaveBeenCalledTimes(1);
+		expect(apply).not.toHaveBeenCalledWith(expect.objectContaining({ id: "b" }), expect.anything());
+		expect(review).toHaveBeenCalledTimes(2); // "c" never reviewed
+	});
+
+	it("returns on abort even when the review never settles (review UI not yet open)", async () => {
+		const ctrl = new AbortController();
+		const review = vi.fn(() => new Promise<string>(() => {}));
+		const apply = vi.fn();
+		const run = runEditToolCalls([edit("a")], { review, apply, cancelReview: vi.fn(), signal: ctrl.signal });
+		await vi.waitFor(() => expect(review).toHaveBeenCalled());
+		ctrl.abort();
+		await expect(run).resolves.toEqual([]);
+		expect(apply).not.toHaveBeenCalled();
+	});
+
+	it("reviews nothing when already aborted", async () => {
+		const ctrl = new AbortController();
+		ctrl.abort();
+		const review = vi.fn();
+		const results = await runEditToolCalls([edit("a")], {
+			review,
+			apply: vi.fn(),
+			cancelReview: vi.fn(),
+			signal: ctrl.signal,
+		});
+		expect(results).toEqual([]);
+		expect(review).not.toHaveBeenCalled();
+	});
+
+	it("reports a thrown review as an error result and continues", async () => {
+		const review = vi.fn(async (call: BackendToolCall) => {
+			if (call.id === "a") throw new Error("boom");
+			return "ok";
+		});
+		const apply = vi.fn(async (call: BackendToolCall, r: string) => ({ id: call.id, result: r }));
+		const results = await runEditToolCalls([edit("a"), edit("b")], { review, apply, cancelReview: vi.fn() });
+		expect(results).toEqual([
+			{ id: "a", result: "Error during review: boom" },
+			{ id: "b", result: "ok" },
+		]);
+	});
+
+	it("removes its abort listener after each review", async () => {
+		const ctrl = new AbortController();
+		const cancelReview = vi.fn();
+		await runEditToolCalls([edit("a")], {
+			review: async () => "ok",
+			apply: async (call) => ({ id: call.id, result: "ok" }),
+			cancelReview,
+			signal: ctrl.signal,
+		});
+		ctrl.abort();
+		expect(cancelReview).not.toHaveBeenCalled();
 	});
 });

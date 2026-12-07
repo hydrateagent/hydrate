@@ -1,36 +1,15 @@
 // src/components/HydrateView/createViewHandler.ts
-import {
-	TFile,
-	MarkdownView,
-	requestUrl,
-	type RequestUrlResponse,
-} from "obsidian";
+import { TFile, MarkdownView } from "obsidian";
 import type { HydrateView } from "./hydrateView";
 import { addMessageToChat, setLoadingState } from "./domUtils";
 import { devLog } from "../../utils/logger";
 import { REACT_HOST_VIEW_TYPE } from "../../main";
 import { ReactViewHost } from "../../ReactViewHost";
-import { type ApiErrorBody } from "../../settings/licenseTypes";
-
-interface GenerateViewResponse {
-	content: string;
-}
+import { generateViewText } from "./viewGeneration";
 
 interface ScaffoldResponse {
 	viewName: string;
 	sampleMarkdown: string;
-}
-
-/**
- * requestUrl exposes `.json` as a getter that throws when the body is not
- * JSON (a proxy's HTML error page, for example). Read it defensively.
- */
-function readJson<T>(res: RequestUrlResponse): T | undefined {
-	try {
-		return res.json as T;
-	} catch {
-		return undefined;
-	}
 }
 
 // System prompt for scaffold generation (view name + sample markdown)
@@ -307,25 +286,9 @@ function needsScaffolding(content: string): boolean {
  */
 async function generateScaffold(
 	view: HydrateView,
-	description: string
+	description: string,
+	onError?: (message: string) => void
 ): Promise<ScaffoldResponse | null> {
-	const backendUrl = view.plugin.getBackendUrl();
-	const headers: Record<string, string> = {
-		"Content-Type": "application/json",
-	};
-
-	// Add license key if available
-	const licenseKey = view.plugin.settings.licenseKey;
-	if (licenseKey) {
-		headers["X-License-Key"] = licenseKey;
-	}
-
-	// Add API keys for BYOK
-	const settings = view.plugin.settings;
-	if (settings.openaiApiKey) headers["X-OpenAI-Key"] = settings.openaiApiKey;
-	if (settings.anthropicApiKey) headers["X-Anthropic-Key"] = settings.anthropicApiKey;
-	if (settings.googleApiKey) headers["X-Gemini-Key"] = settings.googleApiKey;
-
 	const userPrompt = `Generate a view name and sample markdown structure for the following user request:
 
 "${description}"
@@ -333,33 +296,18 @@ async function generateScaffold(
 Remember to return ONLY valid JSON with viewName and sampleMarkdown fields.`;
 
 	try {
-		const fetchResponse = await requestUrl({
-			url: `${backendUrl}/generate-view`,
-			method: "POST",
-			headers,
-			throw: false,
-			body: JSON.stringify({
-				system_prompt: SCAFFOLD_GENERATION_SYSTEM_PROMPT,
-				user_prompt: userPrompt,
-				model: view.plugin.settings.selectedModel,
-			}),
-		});
+		const content = await generateViewText(
+			view,
+			SCAFFOLD_GENERATION_SYSTEM_PROMPT,
+			userPrompt,
+		);
 
-		if (fetchResponse.status < 200 || fetchResponse.status >= 300) {
-			const errorData = readJson<ApiErrorBody>(fetchResponse);
-			throw new Error(
-				errorData?.detail ?? `Server error: ${fetchResponse.status}`,
-			);
-		}
-
-		const response = readJson<GenerateViewResponse>(fetchResponse);
-
-		if (!response || !response.content) {
+		if (!content) {
 			throw new Error("No response from scaffold generation");
 		}
 
 		// Parse the JSON response
-		let jsonContent = response.content.trim();
+		let jsonContent = content.trim();
 
 		// Remove markdown code fences if present
 		jsonContent = jsonContent
@@ -376,6 +324,7 @@ Remember to return ONLY valid JSON with viewName and sampleMarkdown fields.`;
 		return scaffold;
 	} catch (error) {
 		devLog.error("Failed to generate scaffold:", error);
+		onError?.(error instanceof Error ? error.message : "Unknown error");
 		return null;
 	}
 }
@@ -507,17 +456,6 @@ export async function handleCreateView(
 
 	// If missing view name OR content is minimal, generate scaffold
 	if (!viewName || contentNeedsScaffolding) {
-		// Check Max subscription before scaffolding
-		if (!view.plugin.hasMaxLicense()) {
-			addMessageToChat(
-				view,
-				"system",
-				"Custom view creation is a Hydrate Max feature. Visit hydrateagent.com to upgrade.",
-				true
-			);
-			return true;
-		}
-
 		// Show user message first
 		addMessageToChat(view, "user", message);
 
@@ -528,14 +466,17 @@ export async function handleCreateView(
 			"Generating sample structure for your view..."
 		);
 
-		const scaffold = await generateScaffold(view, description);
+		let scaffoldError = "";
+		const scaffold = await generateScaffold(view, description, (m) => {
+			scaffoldError = m;
+		});
 
 		if (!scaffold) {
 			setLoadingState(view, false);
 			addMessageToChat(
 				view,
 				"system",
-				"Failed to generate view structure. Please try again or provide a sample markdown structure manually.",
+				`Failed to generate view structure${scaffoldError ? `: ${scaffoldError}` : ""}\n\nPlease try again or provide a sample markdown structure manually.`,
 				true
 			);
 			return true;
@@ -588,17 +529,6 @@ export async function handleCreateView(
 		return true;
 	}
 
-	// Check Max subscription (skip if already checked during scaffolding)
-	if (!didScaffold && !view.plugin.hasMaxLicense()) {
-		addMessageToChat(
-			view,
-			"system",
-			"Custom view creation is a Hydrate Max feature. Visit hydrateagent.com to upgrade.",
-			true
-		);
-		return true;
-	}
-
 	// Show user message and loading state (skip if already done during scaffolding)
 	if (!didScaffold) {
 		addMessageToChat(view, "user", message);
@@ -632,50 +562,17 @@ Generate a React component that:
 
 Return ONLY the JSX code, starting with "import React from 'react';".`;
 
-		// Call the backend to generate the view
-		const backendUrl = view.plugin.getBackendUrl();
-		const headers: Record<string, string> = {
-			"Content-Type": "application/json",
-		};
+		const generatedCodeRaw = await generateViewText(
+			view,
+			VIEW_GENERATION_SYSTEM_PROMPT,
+			userPrompt,
+		);
 
-		// Add license key if available
-		const licenseKey = view.plugin.settings.licenseKey;
-		if (licenseKey) {
-			headers["X-License-Key"] = licenseKey;
-		}
-
-		// Add API keys for BYOK
-		const settings = view.plugin.settings;
-		if (settings.openaiApiKey) headers["X-OpenAI-Key"] = settings.openaiApiKey;
-		if (settings.anthropicApiKey) headers["X-Anthropic-Key"] = settings.anthropicApiKey;
-		if (settings.googleApiKey) headers["X-Gemini-Key"] = settings.googleApiKey;
-
-		const fetchResponse = await requestUrl({
-			url: `${backendUrl}/generate-view`,
-			method: "POST",
-			headers,
-			throw: false,
-			body: JSON.stringify({
-				system_prompt: VIEW_GENERATION_SYSTEM_PROMPT,
-				user_prompt: userPrompt,
-				model: view.plugin.settings.selectedModel,
-			}),
-		});
-
-		if (fetchResponse.status < 200 || fetchResponse.status >= 300) {
-			const errorData = readJson<ApiErrorBody>(fetchResponse);
-			throw new Error(
-				errorData?.detail ?? `Server error: ${fetchResponse.status}`
-			);
-		}
-
-		const response = readJson<GenerateViewResponse>(fetchResponse);
-
-		if (!response || !response.content) {
+		if (!generatedCodeRaw) {
 			throw new Error("No response from view generation");
 		}
 
-		let generatedCode = response.content;
+		let generatedCode = generatedCodeRaw;
 
 		// Clean up the response - remove markdown code fences if present
 		generatedCode = generatedCode
@@ -782,17 +679,6 @@ export async function handleEditViewCommand(
 		return true;
 	}
 
-	// Check Max subscription
-	if (!view.plugin.hasMaxLicense()) {
-		addMessageToChat(
-			view,
-			"system",
-			"Custom view editing is a Hydrate Max feature. Visit hydrateagent.com to upgrade.",
-			true
-		);
-		return true;
-	}
-
 	// Show user message
 	addMessageToChat(view, "user", message);
 
@@ -808,8 +694,6 @@ async function handleViewEdit(
 	message: string,
 	viewName: string
 ): Promise<boolean> {
-	// TODO: Check Max subscription
-
 	const viewLoader = view.plugin.viewLoader;
 	if (!viewLoader) {
 		addMessageToChat(view, "system", "View loader not available.", true);
@@ -862,50 +746,17 @@ ${fileContent}
 
 Update the component according to the user's feedback. Return ONLY the complete updated JSX code, starting with "import React from 'react';".`;
 
-		// Call the backend to update the view
-		const backendUrl = view.plugin.getBackendUrl();
-		const headers: Record<string, string> = {
-			"Content-Type": "application/json",
-		};
+		const updatedCodeRaw = await generateViewText(
+			view,
+			VIEW_GENERATION_SYSTEM_PROMPT,
+			userPrompt,
+		);
 
-		// Add license key if available
-		const licenseKey = view.plugin.settings.licenseKey;
-		if (licenseKey) {
-			headers["X-License-Key"] = licenseKey;
-		}
-
-		// Add API keys for BYOK
-		const settings = view.plugin.settings;
-		if (settings.openaiApiKey) headers["X-OpenAI-Key"] = settings.openaiApiKey;
-		if (settings.anthropicApiKey) headers["X-Anthropic-Key"] = settings.anthropicApiKey;
-		if (settings.googleApiKey) headers["X-Gemini-Key"] = settings.googleApiKey;
-
-		const fetchResponse = await requestUrl({
-			url: `${backendUrl}/generate-view`,
-			method: "POST",
-			headers,
-			throw: false,
-			body: JSON.stringify({
-				system_prompt: VIEW_GENERATION_SYSTEM_PROMPT,
-				user_prompt: userPrompt,
-				model: view.plugin.settings.selectedModel,
-			}),
-		});
-
-		if (fetchResponse.status < 200 || fetchResponse.status >= 300) {
-			const errorData = readJson<ApiErrorBody>(fetchResponse);
-			throw new Error(
-				errorData?.detail ?? `Server error: ${fetchResponse.status}`
-			);
-		}
-
-		const response = readJson<GenerateViewResponse>(fetchResponse);
-
-		if (!response || !response.content) {
+		if (!updatedCodeRaw) {
 			throw new Error("No response from view generation");
 		}
 
-		let updatedCode = response.content;
+		let updatedCode = updatedCodeRaw;
 		updatedCode = updatedCode
 			.replace(/^```(?:jsx|javascript|tsx|typescript)?\n?/i, "")
 			.replace(/\n?```$/i, "")

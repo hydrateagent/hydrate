@@ -33,6 +33,19 @@ describe("normalizeSettings", () => {
 		});
 	});
 
+	it("drops removed backend and license settings from loaded data", () => {
+		const result = normalizeSettings({
+			backendUrl: "x",
+			apiKey: "y",
+			licenseKey: "z",
+			openaiApiKey: "k",
+		});
+		expect(result).not.toHaveProperty("backendUrl");
+		expect(result).not.toHaveProperty("apiKey");
+		expect(result).not.toHaveProperty("licenseKey");
+		expect(result.openaiApiKey).toBe("k");
+	});
+
 	it("migrates pre-0.1.39 installs missing enableVaultInstructions to true", () => {
 		const raw = { selectedModel: "claude-sonnet-4-6" };
 		const result = normalizeSettings(raw);
@@ -259,5 +272,10 @@ describe("model upgrades", () => {
 			"gpt-5.4-mini": { output: 4096 }, "gpt-6-luna": { output: 8192 },
 		} });
 		expect(upgraded.modelTokenLimits["gpt-6-luna"]).toEqual({ output: 8192 });
+	});
+
+	it("trims provider API keys", () => {
+		const s = normalizeSettings({ openaiApiKey: "sk-a\n", anthropicApiKey: "  sk-b ", googleApiKey: "g\r\n" });
+		expect([s.openaiApiKey, s.anthropicApiKey, s.googleApiKey]).toEqual(["sk-a", "sk-b", "g"]);
 	});
 });

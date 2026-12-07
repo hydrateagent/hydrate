@@ -240,73 +240,20 @@ Your component receives these props:
 - User tries `hydrate-plugin: issue-board`
 - Built-in views take precedence, or we namespace: `custom:issue-board`
 
-## Feature Gating (Max)
+## Availability
 
-Custom views is a Max-tier feature. Gating considerations:
-
-### Gate Points
-
-1. **`/create-view` command** - Check subscription before generating code
-2. **View loading** - Should existing views still render for downgraded users?
-3. **View editing** - Iterating on views via chat
-
-### Scenarios
-
-| User State | Create View | Load Existing View | Edit View |
-|------------|-------------|-------------------|-----------|
-| Max | Yes | Yes | Yes |
-| Pro / Free | No - prompt to upgrade | N/A | N/A |
-| Downgraded from Max | No | Yes (read-only) | No |
-
-### Downgrade Behavior
-
-If a Max user creates views and later downgrades:
-- **Option A: Views still work (read-only)** - Views render, but user can't edit or create new ones. Gentle lock-in, good UX.
-- **Option B: Views stop working** - Show "upgrade to Max" message. Harder sell, frustrating UX.
-
-**Recommendation: Option A** - Let existing views keep working. User's data isn't held hostage, but they can't create/modify. This is fair and encourages re-subscription without resentment.
-
-### Implementation
-
-```typescript
-// In /create-view handler
-async function handleCreateView(description: string) {
-  const subscription = await this.plugin.getSubscriptionStatus();
-
-  if (!subscription.isMax) {
-    addMessageToChat(this, "agent",
-      "Custom views is a Max feature. Upgrade to create your own views.");
-    return;
-  }
-
-  // Proceed with view generation...
-}
-
-// In view iteration handler
-async function handleViewEdit(feedback: string) {
-  const subscription = await this.plugin.getSubscriptionStatus();
-
-  if (!subscription.isMax) {
-    addMessageToChat(this, "agent",
-      "Editing custom views requires Max. Your existing views will continue to work.");
-    return;
-  }
-
-  // Proceed with edit...
-}
-```
+Custom views are available to every user. There is no subscription check on `/create-view`, view loading or view editing. Existing views keep working regardless of plugin settings.
 
 ### Edge Cases
 
-- **Shared vaults:** User A (Max) creates view, User B (Pro/Free) opens file
+- **Shared vaults:** User A creates a view, User B opens the file
   - View renders for User B (it's just a .jsx file)
-  - User B can't edit the view via chat
+  - User B can edit the view via chat
 
-- **Git-synced views:** User pulls views from repo but isn't Max
-  - Views render (read-only)
-  - Can't create/modify
+- **Git-synced views:** User pulls views from a repo
+  - Views render and can be edited
 
-- **Built-in views:** `issue-board` remains free for all users
+- **Built-in views:** `issue-board` is available to all users
 
 ## Future Enhancements
 
