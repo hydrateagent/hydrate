@@ -149,6 +149,15 @@ describe("parseCallback", () => {
 		).toThrow("You declined access in ChatGPT.");
 	});
 
+	it("replaces odd error codes from the callback", () => {
+		expect(() =>
+			parseCallback(cb("error=%3Cb%3Ehi%20there%3C%2Fb%3E&state=s"), {
+				state: "s",
+				clientId: null,
+			}),
+		).toThrow("Sign-in failed: unknown_error.");
+	});
+
 	it("rejects other errors", () => {
 		expect(() =>
 			parseCallback(cb("error=server_error&state=s"), {
@@ -202,6 +211,20 @@ describe("exchangeCode", () => {
 			redirect_uri: REDIRECT,
 			resource: "https://api.openai.com/v1",
 		});
+	});
+
+	it("replaces odd error codes from the token endpoint", async () => {
+		const fetchImpl = vi.fn(async () => jsonResponse({ error: "x".repeat(65) }, 400));
+		const err = await caught(
+			exchangeCode(fetchImpl as unknown as typeof fetch, {
+				clientId: "x",
+				code: "c",
+				verifier: "v",
+				redirectUri: REDIRECT,
+			}),
+		);
+		expect(err.code).toBe("unknown_error");
+		expect(err.message).toBe("Sign-in failed: unknown_error.");
 	});
 
 	it("throws ChatgptAuthError on failure", async () => {
@@ -293,6 +316,55 @@ describe("TokenKeeper", () => {
 			fetchImpl as unknown as typeof fetch,
 		);
 		expect(await keeper.forceRefresh()).toBe("at-new");
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not write the old session back when the user signs out mid-refresh", async () => {
+		let resolveFetch: (r: Response) => void = () => {};
+		const fetchImpl = vi.fn(
+			() => new Promise<Response>((res) => (resolveFetch = res)),
+		);
+		const { keeper, save } = setup(session(), fetchImpl as unknown as typeof fetch);
+		const p = caught(keeper.accessToken());
+		await Promise.resolve();
+		await save(null);
+		save.mockClear();
+		resolveFetch(
+			jsonResponse({ access_token: "at-new", refresh_token: "rt-new", expires_in: 3600 }),
+		);
+		const err = await p;
+		expect(err.code).toBe("not_signed_in");
+		expect(err.reauth).toBe(true);
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("does not write back when the user signed in again mid-refresh", async () => {
+		let resolveFetch: (r: Response) => void = () => {};
+		const fetchImpl = vi.fn(
+			() => new Promise<Response>((res) => (resolveFetch = res)),
+		);
+		const { keeper, save } = setup(session(), fetchImpl as unknown as typeof fetch);
+		const p = caught(keeper.accessToken());
+		await Promise.resolve();
+		await save(session({ refreshToken: "rt-fresh-login" }));
+		save.mockClear();
+		resolveFetch(
+			jsonResponse({ access_token: "at-new", refresh_token: "rt-new", expires_in: 3600 }),
+		);
+		expect((await p).code).toBe("not_signed_in");
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("forceRefresh skips the refresh when the stored token is not the rejected one", async () => {
+		const fetchImpl = vi.fn(async () =>
+			jsonResponse({ access_token: "at-new", refresh_token: "rt-new", expires_in: 3600 }),
+		);
+		const { keeper } = setup(
+			session({ expiresAt: 9_999_999_999 }),
+			fetchImpl as unknown as typeof fetch,
+		);
+		expect(await keeper.forceRefresh("at-old")).toBe("at-new");
+		expect(await keeper.forceRefresh("at-old")).toBe("at-new");
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
 	});
 

@@ -104,8 +104,9 @@ export function parseCallback(
 			"Sign-in failed: the reply from ChatGPT did not match. Try again.",
 		);
 	}
-	const error = q.get("error");
-	if (error) {
+	const rawError = q.get("error");
+	if (rawError) {
+		const error = safeCode(rawError);
 		if (error === "access_denied") {
 			throw new ChatgptAuthError(
 				"access_denied",
@@ -143,6 +144,10 @@ export function parseCallback(
 	return { code, clientId };
 }
 
+function safeCode(v: string): string {
+	return /^[\w.-]{1,64}$/.test(v) ? v : "unknown_error";
+}
+
 function formBody(fields: Record<string, string>): string {
 	return new URLSearchParams(fields).toString();
 }
@@ -167,9 +172,9 @@ async function readErrorCode(res: Response): Promise<string | undefined> {
 		const body = (await res.json()) as {
 			error?: string | { code?: string };
 		};
-		if (typeof body.error === "string") return body.error;
+		if (typeof body.error === "string") return safeCode(body.error);
 		if (body.error && typeof body.error.code === "string") {
-			return body.error.code;
+			return safeCode(body.error.code);
 		}
 	} catch {
 		// Non-JSON body: no error code.
@@ -239,9 +244,16 @@ export class TokenKeeper {
 		return this.refresh();
 	}
 
-	async forceRefresh(): Promise<string> {
+	/**
+	 * Call after a 401. Pass the access token the server rejected: if another
+	 * caller already replaced it, the stored token is returned without a refresh.
+	 */
+	async forceRefresh(rejectedToken?: string): Promise<string> {
 		if (this.inFlight) return this.inFlight;
-		this.requireSession();
+		const s = this.requireSession();
+		if (rejectedToken !== undefined && s.accessToken !== rejectedToken) {
+			return s.accessToken;
+		}
 		return this.refresh();
 	}
 
@@ -301,6 +313,18 @@ export class TokenKeeper {
 			throw new ChatgptAuthError(
 				"bad_token_response",
 				"Could not renew ChatGPT sign-in. Try again.",
+			);
+		}
+		const current = this.load();
+		if (
+			!current ||
+			current.refreshToken !== s.refreshToken ||
+			current.clientId !== s.clientId
+		) {
+			throw new ChatgptAuthError(
+				"not_signed_in",
+				"Sign in with ChatGPT in Settings → Hydrate.",
+				true,
 			);
 		}
 		const next: ChatgptSession = {
