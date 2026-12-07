@@ -12,6 +12,11 @@ export interface ConversationRecord {
 	messages: ModelMessage[];
 	contextMeta: ContextMeta;
 	lastUsage: { inputTokens: number; outputTokens: number } | null;
+	/**
+	 * The OpenAI account the history's OpenAI items came from: an API key or
+	 * the ChatGPT plan. Absent means "apiKey" (records from before the plan).
+	 */
+	openaiSource?: "apiKey" | "chatgptPlan";
 	updatedAt: string;
 }
 

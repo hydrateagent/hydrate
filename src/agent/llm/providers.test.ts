@@ -72,4 +72,12 @@ describe("pickSummarizer", () => {
 		expect(pickSummarizer("gpt-6-sol")).toBe("gpt-6-luna");
 		expect(pickSummarizer("gemini-3.8-flash")).toBe("gemini-3.5-flash-lite");
 	});
+	it("on the ChatGPT plan picks gpt-6-luna only if the plan offers it", () => {
+		expect(pickSummarizer("gpt-6.2-sol", ["gpt-6.2-sol", "gpt-6-luna"])).toBe("gpt-6-luna");
+		expect(pickSummarizer("gpt-6.2-sol", ["gpt-6.2-sol"])).toBe("gpt-6.2-sol");
+		expect(pickSummarizer("gpt-6.2-sol", [])).toBe("gpt-6.2-sol");
+	});
+	it("ignores the plan list for other providers", () => {
+		expect(pickSummarizer("claude-opus-5-5", [])).toBe("claude-haiku-4-5");
+	});
 });

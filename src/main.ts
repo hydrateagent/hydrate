@@ -31,7 +31,13 @@ import {
 	shouldSkipPath, // Import shouldSkipPath from vectorIndex
 } from "./vectorIndex"; // Updated imports
 
-import { normalizeSettings } from "./settingsDefaults";
+import { needsInitialSave, normalizeSettings } from "./settingsDefaults";
+import { validSelectedModel, type OpenaiSource } from "./models";
+import { providerKeys } from "./providerKeys";
+import { TokenKeeper, type ChatgptSession } from "./agent/llm/chatgptAuth";
+import { createNodeFetch } from "./agent/llm/nodeFetch";
+import type { PlanModel } from "./agent/llm/planModels";
+import type { ApiKeys } from "./agent/llm/providers";
 
 // MCP imports
 import { MCPServerManager, MCPConfigStorage } from "./mcp/MCPServerManager";
@@ -67,28 +73,15 @@ export function getReactViewComponent(
 }
 // --- End React View Registry ---
 
-// Current picker models. normalizeSettings upgrades saved legacy IDs to these.
-export const ALLOWED_MODELS = [
-	"gpt-6-luna",
-	"gpt-6-sol",
-	"gpt-6-astra",
-	"claude-opus-5-5",
-	"claude-sonnet-5",
-	"claude-fable-5-1",
-	"claude-haiku-4-5",
-	"gemini-3.1-pro-preview",
-	"gemini-3.8-flash",
-	"gemini-3.5-flash-lite",
-] as const; // Use const assertion for stricter typing
-
-export type ModelName = (typeof ALLOWED_MODELS)[number]; // Create type from array values
+export { ALLOWED_MODELS } from "./models";
+export type { ModelName } from "./models";
 
 export interface HydratePluginSettings {
 	developmentPath: string;
 	registryEntries: RegistryEntry[]; // Existing registry
 	rulesRegistryEntries: RuleEntry[]; // <<< ADDED rules registry
 	chatHistories: ChatHistory[]; // Chat history storage
-	selectedModel: ModelName; // Add setting for selected LLM
+	selectedModel: string; // A picker entry: see modelOptions in ./models
 
 	// --- Provider API keys ---
 	openaiApiKey: string; // User's OpenAI API key
@@ -119,6 +112,20 @@ export interface HydratePluginSettings {
 	// are persisted here — absent input/output entries fall back to the
 	// modelLimits.ts defaults for that model (see resolveLimits).
 	modelTokenLimits: Record<string, { input?: number; output?: number }>;
+
+	// --- OpenAI source: API key or the user's ChatGPT plan ---
+	openaiSource: OpenaiSource;
+	// Tokens for the ChatGPT plan; null when signed out.
+	chatgptSession: ChatgptSession | null;
+	// Stable per install; sent as ext_agent_host_id on sign-in.
+	chatgptHostId: string;
+	// The issued oaiapp_ client id; kept after sign-out.
+	chatgptClientId: string | null;
+	// Models the plan offers, in server order (GET /v1/models).
+	chatgptPlanModels: PlanModel[];
+	chatgptPlanNoticeSeen: boolean;
+	// Email of the last ChatGPT sign-in, kept after sign-out as a login hint.
+	chatgptLastEmail: string;
 }
 
 export const REACT_HOST_VIEW_TYPE = "hydrate-react-host"; // Define type for React host
@@ -135,6 +142,17 @@ export default class HydratePlugin extends Plugin {
 	mcpManager: MCPServerManager | null = null; // MCP Server Manager
 	viewLoader: ViewLoader | null = null; // Custom view loader
 	conversationStore: ConversationStore; // Agent conversations, one JSON file each
+	settingTab: HydrateSettingTab | null = null;
+	// One per plugin instance, so refreshes are serialized across sends.
+	readonly chatgptFetch: typeof fetch = createNodeFetch();
+	readonly chatgptKeeper = new TokenKeeper(
+		this.chatgptFetch,
+		() => this.settings.chatgptSession,
+		async (session) => {
+			this.settings.chatgptSession = session;
+			await this.saveSettings();
+		},
+	);
 
 	async onload() {
 		await this.loadSettings();
@@ -424,7 +442,8 @@ export default class HydratePlugin extends Plugin {
 		ribbonIconEl.addClass("hydrate-ribbon-class");
 
 		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new HydrateSettingTab(this.app, this)); // <<< USE IMPORTED SETTING TAB
+		this.settingTab = new HydrateSettingTab(this.app, this);
+		this.addSettingTab(this.settingTab);
 
 		// --- React View Host Registration ---
 		this.registerView(REACT_HOST_VIEW_TYPE, (leaf: WorkspaceLeaf) => {
@@ -837,6 +856,8 @@ export default class HydratePlugin extends Plugin {
 	// --- End Layout Change Handler ---
 
 	onunload() {
+		// Stop a pending "Continue with ChatGPT" (closes its local listener).
+		this.settingTab?.cancelChatgptSignIn();
 		// Clean up internal resources only
 		// Note: We don't detach leaves as this is an antipattern - Obsidian manages view lifecycle
 
@@ -856,11 +877,18 @@ export default class HydratePlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = normalizeSettings(await this.loadData());
+		const raw: unknown = await this.loadData();
+		this.settings = normalizeSettings(raw);
+		// Save a newly made host id now, so it is the same on the next launch.
+		if (needsInitialSave(raw)) await this.saveSettings();
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+		// The chat's plan indicator follows the OpenAI source and model.
+		for (const leaf of this.app.workspace.getLeavesOfType(HYDRATE_VIEW_TYPE)) {
+			if (leaf.view instanceof HydrateView) leaf.view.updatePlanIndicator();
+		}
 	}
 
 	// --- Helper function to get registry entries (for agent/slash commands) ---
@@ -919,11 +947,19 @@ export default class HydratePlugin extends Plugin {
 	// --- End Rules Registry Helper functions ---
 
 	// --- Helper function to get selected model --- // <<< ADDED
-	getSelectedModel(): ModelName {
-		// Ensure the stored value is valid, otherwise return default
-		return ALLOWED_MODELS.includes(this.settings.selectedModel)
-			? this.settings.selectedModel
-			: "gpt-6-luna";
+	getSelectedModel(): string {
+		// The stored value if the picker offers it, otherwise a fallback
+		return validSelectedModel(this.settings);
+	}
+
+	/** True when OpenAI models run on the user's ChatGPT plan. */
+	usesChatgptPlan(): boolean {
+		return this.settings.openaiSource === "chatgptPlan";
+	}
+
+	/** Provider credentials for one request: see providerKeys. */
+	keys(): ApiKeys {
+		return providerKeys(this.settings, this.chatgptKeeper);
 	}
 
 	// --- End Helper function --- // <<< ADDED

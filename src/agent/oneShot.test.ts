@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import { MockLanguageModelV4 } from "ai/test";
+import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { generateOnce } from "./oneShot";
 import { ConfigError } from "./llm/providers";
 
@@ -9,15 +9,19 @@ const usage = {
 	outputTokens: { total: 7, text: 7, reasoning: undefined },
 };
 
-function mockModel(content: unknown[], finish = "stop") {
+function mockModel(content: { type: string; text: string }[], finish = "stop") {
+	const chunks: unknown[] = [{ type: "stream-start", warnings: [] }];
+	content.forEach((c, i) => {
+		const kind = c.type === "reasoning" ? "reasoning" : "text";
+		chunks.push(
+			{ type: `${kind}-start`, id: `p${i}` },
+			{ type: `${kind}-delta`, id: `p${i}`, delta: c.text },
+			{ type: `${kind}-end`, id: `p${i}` },
+		);
+	});
+	chunks.push({ type: "finish", finishReason: { unified: finish, raw: finish }, usage });
 	return new MockLanguageModelV4({
-		doGenerate: async () =>
-			({
-				content,
-				finishReason: { unified: finish, raw: finish },
-				usage,
-				warnings: [],
-			}) as never,
+		doStream: async () => ({ stream: convertArrayToReadableStream(chunks as never[]) }),
 	});
 }
 
@@ -37,7 +41,7 @@ describe("generateOnce", () => {
 			getModel: () => model,
 		});
 		expect(out).toBe('{"a":1}');
-		const call = model.doGenerateCalls[0];
+		const call = model.doStreamCalls[0];
 		expect(call.maxOutputTokens).toBeGreaterThan(0);
 		expect(call.temperature).toBeUndefined();
 	});
@@ -58,5 +62,36 @@ describe("generateOnce", () => {
 		await expect(
 			generateOnce({ modelId: "gpt-6-luna", keys, system: "s", prompt: "p", getModel: () => model }),
 		).rejects.toThrow("Output limit reached before the view was complete.");
+	});
+
+	it("streams: uses doStream, never doGenerate", async () => {
+		const model = mockModel([{ type: "text", text: "hi" }]);
+		await generateOnce({ modelId: "gpt-6-luna", keys, system: "s", prompt: "p", getModel: () => model });
+		expect(model.doStreamCalls.length).toBe(1);
+		expect(model.doGenerateCalls.length).toBe(0);
+	});
+
+	it("rejects with the stream error instead of returning empty text", async () => {
+		const boom = new Error("boom");
+		const model = new MockLanguageModelV4({
+			doStream: async () => ({
+				stream: convertArrayToReadableStream([
+					{ type: "stream-start", warnings: [] },
+					{ type: "error", error: boom },
+				] as never[]),
+			}),
+		});
+		await expect(
+			generateOnce({ modelId: "gpt-6-luna", keys, system: "s", prompt: "p", getModel: () => model }),
+		).rejects.toBe(boom);
+	});
+
+	it("rejects with an AbortError when the signal aborts", async () => {
+		const ac = new AbortController();
+		ac.abort();
+		const model = mockModel([{ type: "text", text: "x" }]);
+		await expect(
+			generateOnce({ modelId: "gpt-6-luna", keys, system: "s", prompt: "p", signal: ac.signal, getModel: () => model }),
+		).rejects.toMatchObject({ name: "AbortError" });
 	});
 });

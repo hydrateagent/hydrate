@@ -1,4 +1,4 @@
-import { generateText, type ModelMessage, type UserContent } from "ai";
+import { streamText, type ModelMessage, type UserContent } from "ai";
 import type { BackendToolCall, ContextStatus, ToolResult } from "../components/HydrateView/backendTypes";
 import type { MCPToolSchemaWithMetadata } from "../mcp/MCPServerManager";
 import { getModelDefaults, type TokenLimitOverrides } from "../modelLimits";
@@ -10,9 +10,10 @@ import { truncateHead } from "./context/truncateHead";
 import { CONTRACT } from "./contract";
 import { resolveContextLimits } from "./limits";
 import { classifyProviderError, isAbortError } from "./llm/errors";
-import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOptionsFor, type ApiKeys } from "./llm/providers";
+import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOf, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
+import { streamToText } from "./oneShot";
 import { buildSystemPrompt } from "./prompts";
-import { runStep, type StepResult } from "./step";
+import { runStep, stripOpenaiState, type StepResult } from "./step";
 import { newRecord, seedFromTurns, type ConversationRecord, type ConversationStore } from "./store";
 import { buildToolSet, toBackendToolCall } from "./tools";
 
@@ -51,6 +52,15 @@ function abortError(): Error {
 	const e = new Error("The operation was aborted");
 	e.name = "AbortError";
 	return e;
+}
+
+/** providerOf without the throw: an unsupported id surfaces later as a ConfigError reply. */
+function isOpenaiModel(modelId: string): boolean {
+	try {
+		return providerOf(modelId) === "openai";
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -127,11 +137,21 @@ export class AgentSession {
 			{ type: "text", text: input.text },
 			...(input.images ?? []).map((img) => ({ type: "image" as const, image: img.data, mediaType: img.mimeType })),
 		];
+		// OpenAI reasoning items belong to one OpenAI account: when the source
+		// (API key or ChatGPT plan) changes, drop them from the history.
+		let history = this.record.messages;
+		let openaiSource = this.record.openaiSource;
+		if (isOpenaiModel(modelId)) {
+			const current = usesPlan(modelId, keys) ? "chatgptPlan" : "apiKey";
+			if ((openaiSource ?? "apiKey") !== current) history = stripOpenaiState(history);
+			openaiSource = current;
+		}
 		// Committed history: only what a completed step or tool batch produced.
 		this.record = {
 			...this.record,
 			modelId,
-			messages: [...fillOrphanToolResults(this.record.messages, new Set()), { role: "user", content: userContent }],
+			openaiSource,
+			messages: [...fillOrphanToolResults(history, new Set()), { role: "user", content: userContent }],
 			contextMeta: { ...this.record.contextMeta, turnCount: 0, compactFailures: 0 },
 		};
 		const persist = () => deps.store.save(this.record);
@@ -156,17 +176,18 @@ export class AgentSession {
 		};
 
 		const summarize = async (prompt: string, transcript: string, sig: AbortSignal): Promise<string> => {
-			const id = pickSummarizer(modelId);
-			const r = await generateText({
+			const id = pickSummarizer(modelId, usesPlan(modelId, keys) ? (keys.openaiPlanModels ?? []) : undefined);
+			const r = streamText({
 				model: getModel(id, keys),
 				system: prompt,
 				prompt: transcript,
 				maxOutputTokens: getModelDefaults(id).output,
 				abortSignal: sig,
-				providerOptions: providerOptionsFor(id),
+				providerOptions: providerOptionsFor(id, { plan: usesPlan(id, keys) }),
 				maxRetries: 2,
+				onError: () => {},
 			});
-			return r.text;
+			return streamToText(r, sig);
 		};
 
 		for (;;) {
@@ -204,6 +225,7 @@ export class AgentSession {
 					runStep({
 						model: getModel(modelId, keys),
 						modelId,
+						plan: usesPlan(modelId, keys),
 						messages: msgs,
 						tools,
 						maxOutputTokens: limits.output,

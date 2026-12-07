@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	DEFAULT_SETTINGS,
 	DEFAULT_CONVERSATION_RULE,
+	needsInitialSave,
 	normalizeSettings,
 } from "./settingsDefaults";
 
@@ -15,6 +16,7 @@ describe("normalizeSettings", () => {
 		const result = normalizeSettings(null);
 		expect(result).toEqual({
 			...DEFAULT_SETTINGS,
+			chatgptHostId: expect.stringMatching(/^urn:uuid:[0-9a-f-]{36}$/) as string,
 			registryEntries: [
 				expect.objectContaining(DEFAULT_ISSUE_ENTRY_SHAPE),
 			],
@@ -26,6 +28,7 @@ describe("normalizeSettings", () => {
 		const result = normalizeSettings(undefined);
 		expect(result).toEqual({
 			...DEFAULT_SETTINGS,
+			chatgptHostId: expect.stringMatching(/^urn:uuid:[0-9a-f-]{36}$/) as string,
 			registryEntries: [
 				expect.objectContaining(DEFAULT_ISSUE_ENTRY_SHAPE),
 			],
@@ -104,6 +107,89 @@ describe("normalizeSettings", () => {
 		const raw = { enableMemories: false };
 		const result = normalizeSettings(raw);
 		expect(result.enableMemories).toBe(false);
+	});
+
+	describe("ChatGPT plan settings", () => {
+		it("adds the plan defaults", () => {
+			const result = normalizeSettings({ openaiApiKey: "k" });
+			expect(result.openaiSource).toBe("apiKey");
+			expect(result.chatgptSession).toBeNull();
+			expect(result.chatgptClientId).toBeNull();
+			expect(result.chatgptPlanModels).toEqual([]);
+			expect(result.chatgptPlanNoticeSeen).toBe(false);
+			expect(result.chatgptHostId).toMatch(/^urn:uuid:/);
+		});
+
+		it("keeps chatgptHostId stable across loads", () => {
+			const first = normalizeSettings(null);
+			const saved = JSON.parse(JSON.stringify(first)) as unknown;
+			const second = normalizeSettings(saved);
+			expect(second.chatgptHostId).toBe(first.chatgptHostId);
+		});
+
+		it("gives each install its own host id", () => {
+			expect(normalizeSettings(null).chatgptHostId).not.toBe(
+				normalizeSettings(null).chatgptHostId,
+			);
+		});
+
+		it("repairs an unknown openaiSource and a non-array model list", () => {
+			const result = normalizeSettings({
+				openaiSource: "bogus",
+				chatgptPlanModels: "x",
+			});
+			expect(result.openaiSource).toBe("apiKey");
+			expect(result.chatgptPlanModels).toEqual([]);
+		});
+
+		it("keeps a saved plan session and model list", () => {
+			const session = {
+				clientId: "oaiapp_1",
+				hostId: "urn:uuid:x",
+				refreshToken: "r",
+				accessToken: "a",
+				expiresAt: 1,
+			};
+			const result = normalizeSettings({
+				openaiSource: "chatgptPlan",
+				chatgptSession: session,
+				chatgptClientId: "oaiapp_1",
+				chatgptHostId: "urn:uuid:x",
+				chatgptPlanModels: [{ slug: "gpt-6-sol", displayName: "Sol" }],
+				selectedModel: "gpt-6.2-sol",
+			});
+			expect(result.openaiSource).toBe("chatgptPlan");
+			expect(result.chatgptSession).toEqual(session);
+			expect(result.chatgptClientId).toBe("oaiapp_1");
+			expect(result.chatgptHostId).toBe("urn:uuid:x");
+			expect(result.selectedModel).toBe("gpt-6.2-sol");
+		});
+
+		it("needs one save when the loaded data has no host id", () => {
+			expect(needsInitialSave(null)).toBe(true);
+			expect(needsInitialSave(undefined)).toBe(true);
+			expect(needsInitialSave({ openaiApiKey: "k" })).toBe(true);
+			expect(needsInitialSave({ chatgptHostId: "" })).toBe(true);
+			expect(needsInitialSave({ chatgptHostId: 5 })).toBe(true);
+			expect(needsInitialSave({ chatgptHostId: "urn:uuid:x" })).toBe(false);
+		});
+
+		it("needs no further save once the made host id is saved", () => {
+			const saved = JSON.parse(JSON.stringify(normalizeSettings(null))) as unknown;
+			expect(needsInitialSave(saved)).toBe(false);
+		});
+
+		it("defaults chatgptLastEmail to empty and keeps a saved one", () => {
+			expect(normalizeSettings(null).chatgptLastEmail).toBe("");
+			expect(normalizeSettings({ chatgptLastEmail: "a@b.c" }).chatgptLastEmail).toBe("a@b.c");
+			expect(normalizeSettings({ chatgptLastEmail: 3 }).chatgptLastEmail).toBe("");
+		});
+
+		it("does not share the default model list between loads", () => {
+			const a = normalizeSettings(null);
+			a.chatgptPlanModels.push({ slug: "gpt-x", displayName: "x" });
+			expect(normalizeSettings(null).chatgptPlanModels).toEqual([]);
+		});
 	});
 
 	describe("registryEntries repair", () => {

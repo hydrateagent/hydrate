@@ -7,6 +7,8 @@ import { classifyProviderError, isAbortError } from "./llm/errors";
 import { buildSystemPrompt } from "./prompts";
 import { ConversationStore, newRecord, type ConversationFiles, type ConversationRecord } from "./store";
 import { AgentSession, type SessionDeps, type SessionHooks } from "./session";
+import type { TokenKeeper } from "./llm/chatgptAuth";
+import type { ApiKeys } from "./llm/providers";
 import type { BackendToolCall, ContextStatus, ToolResult } from "../components/HydrateView/backendTypes";
 
 // ---------- fakes ----------
@@ -90,7 +92,7 @@ function setup(opts: {
 	summarizer?: MockLanguageModelV4;
 	modelId?: string;
 	overrides?: { input?: number; output?: number };
-	keys?: { openai: string; anthropic: string; google: string };
+	keys?: ApiKeys;
 	realGetModel?: boolean;
 }) {
 	const files = new MemFiles();
@@ -274,22 +276,28 @@ describe("AgentSession", () => {
 		expect(json((await saved(store, "mc")).messages)).not.toContain("B0x");
 	});
 
+	it("on the ChatGPT plan summarizes with the selected model when gpt-6-luna is not on the plan", async () => {
+		const model = scripted([{ text: "- did things" }, { text: "ok" }]);
+		const { store, deps, getModel } = setup({ model, modelId: "gpt-6.2-sol", overrides: { input: 40_000, output: 1_000 } });
+		deps.keys = () => ({ openai: "", anthropic: "", google: "", openaiPlan: {} as never, openaiPlanModels: ["gpt-6.2-sol"] });
+		await seed(store, "pl", heavyHistory(10), { lastUsage: { inputTokens: 39_000, outputTokens: 0 } });
+		const s = await AgentSession.open(deps, "pl", {});
+		await s.send({ text: "continue" }, hooks().h, signal());
+		expect(getModel).not.toHaveBeenCalledWith("gpt-6-luna", expect.anything());
+		expect(json(model.doStreamCalls[0].prompt)).toContain(CONTRACT.summarizationPrompt.slice(0, 40));
+	});
+
 	it("autocompact replaces history with summary", async () => {
 		const model = scripted([{ text: "ok" }]);
 		const summarizer = new MockLanguageModelV4({
-			doGenerate: async () => ({
-				content: [{ type: "text", text: "- did things" }],
-				finishReason: { unified: "stop", raw: "stop" },
-				usage: usage(),
-				warnings: [],
-			}),
+			doStream: async () => ({ stream: convertArrayToReadableStream(stepChunks({ text: "- did things" }) as never[]) }),
 		});
 		const { store, deps, getModel } = setup({ model, summarizer, overrides: { input: 40_000, output: 1_000 } });
 		await seed(store, "ac", heavyHistory(10), { lastUsage: { inputTokens: 39_000, outputTokens: 0 } });
 		const s = await AgentSession.open(deps, "ac", {});
 		await s.send({ text: "continue" }, hooks().h, signal());
 		expect(getModel).toHaveBeenCalledWith("gpt-6-luna", expect.anything());
-		const call = summarizer.doGenerateCalls[0];
+		const call = summarizer.doStreamCalls[0];
 		expect(json(call.prompt)).toContain(CONTRACT.summarizationPrompt.slice(0, 40));
 		expect(call.maxOutputTokens).toBe(32_768);
 		expect((call.providerOptions as { openai?: { store?: boolean } } | undefined)?.openai?.store).toBe(false);
@@ -312,7 +320,7 @@ describe("AgentSession", () => {
 			{ text: "again", usage: big },
 		]);
 		const summarizer = new MockLanguageModelV4({
-			doGenerate: async () => {
+			doStream: async () => {
 				throw new Error("summarizer down");
 			},
 		});
@@ -321,10 +329,10 @@ describe("AgentSession", () => {
 		const s = await AgentSession.open(deps, "br", {});
 		await s.send({ text: "continue" }, hooks().h, signal());
 		expect(model.doStreamCalls.length).toBe(4);
-		expect(summarizer.doGenerateCalls.length).toBe(3); // 4th iteration skipped: breaker open
+		expect(summarizer.doStreamCalls.length).toBe(3); // 4th iteration skipped: breaker open
 		expect((await saved(store, "br")).contextMeta.compactFailures).toBe(3);
 		await s.send({ text: "more" }, hooks().h, signal());
-		expect(summarizer.doGenerateCalls.length).toBe(4); // reset by the new send
+		expect(summarizer.doStreamCalls.length).toBe(4); // reset by the new send
 		expect((await saved(store, "br")).contextMeta.compactFailures).toBe(1);
 	});
 
@@ -350,7 +358,7 @@ describe("AgentSession", () => {
 	it("compact failure count survives a failed turn", async () => {
 		const model = scripted([new APICallError({ message: "rate limit exceeded", url: "x", requestBodyValues: {}, statusCode: 429, isRetryable: false })]);
 		const summarizer = new MockLanguageModelV4({
-			doGenerate: async () => {
+			doStream: async () => {
 				throw new Error("down");
 			},
 		});
@@ -705,5 +713,64 @@ describe("AgentSession", () => {
 		const rec = await saved(store, s1.id);
 		expect(rec.messages[0].content).toBe(buildSystemPrompt("first"));
 		expect(rec.messages.length).toBe(5);
+	});
+
+	describe("OpenAI source switch", () => {
+		const planKeys: ApiKeys = { openai: "", anthropic: "k", google: "k", openaiPlan: {} as TokenKeeper, openaiPlanModels: [MODEL] };
+		const apiKeys: ApiKeys = { openai: "k", anthropic: "k", google: "k" };
+		const history = (): ModelMessage[] => [
+			{ role: "system", content: "sys" },
+			{ role: "user", content: "q" },
+			{
+				role: "assistant",
+				content: [
+					{ type: "reasoning", text: "r", providerOptions: { openai: { itemId: "rs_old", reasoningEncryptedContent: "enc-old" } } },
+					{ type: "text", text: "a", providerOptions: { openai: { itemId: "msg_old" } } },
+				],
+			} as ModelMessage,
+		];
+
+		it("drops OpenAI reasoning from an API-key history on the first plan send and records the source", async () => {
+			const model = scripted([{ text: "ok" }]);
+			const { store, deps } = setup({ model, keys: planKeys });
+			await seed(store, "sw", history());
+			const s = await AgentSession.open(deps, "sw", {});
+			await s.send({ text: "next" }, hooks().h, signal());
+			const sent = json(promptOf(model, 0));
+			expect(sent).not.toContain("enc-old");
+			expect(sent).not.toContain("rs_old");
+			expect(sent).not.toContain("msg_old");
+			const rec = await saved(store, "sw");
+			expect(rec.openaiSource).toBe("chatgptPlan");
+			expect(json(rec.messages)).not.toContain("enc-old");
+		});
+
+		it("keeps OpenAI reasoning when the source is unchanged", async () => {
+			const model = scripted([{ text: "ok" }]);
+			const { store, deps } = setup({ model, keys: planKeys });
+			await seed(store, "same", history(), { openaiSource: "chatgptPlan" });
+			const s = await AgentSession.open(deps, "same", {});
+			await s.send({ text: "next" }, hooks().h, signal());
+			expect(json(promptOf(model, 0))).toContain("enc-old");
+		});
+
+		it("drops plan reasoning when switching back to the API key", async () => {
+			const model = scripted([{ text: "ok" }]);
+			const { store, deps } = setup({ model, keys: apiKeys });
+			await seed(store, "back", history(), { openaiSource: "chatgptPlan" });
+			const s = await AgentSession.open(deps, "back", {});
+			await s.send({ text: "next" }, hooks().h, signal());
+			expect(json(promptOf(model, 0))).not.toContain("enc-old");
+			expect((await saved(store, "back")).openaiSource).toBe("apiKey");
+		});
+
+		it("leaves the OpenAI source alone on a non-OpenAI send", async () => {
+			const model = scripted([{ text: "ok" }]);
+			const { store, deps } = setup({ model, keys: planKeys, modelId: "claude-sonnet-5" });
+			await seed(store, "other", history(), { openaiSource: "apiKey" });
+			const s = await AgentSession.open(deps, "other", {});
+			await s.send({ text: "next" }, hooks().h, signal());
+			expect((await saved(store, "other")).openaiSource).toBe("apiKey");
+		});
 	});
 });

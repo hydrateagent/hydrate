@@ -6,24 +6,20 @@ import {
 	ButtonComponent,
 	Modal,
 } from "obsidian";
-import HydratePlugin, { ALLOWED_MODELS, ModelName } from "../main"; // Corrected path & ADDED IMPORTS
-import {
-	getModelDefaults,
-	INPUT_LIMIT_RANGE,
-	OUTPUT_LIMIT_RANGE,
-} from "../modelLimits";
+import HydratePlugin from "../main"; // Corrected path & ADDED IMPORTS
+import { INPUT_LIMIT_RANGE, OUTPUT_LIMIT_RANGE } from "../modelLimits";
+import { modelDefaultsFor, modelOptions, type OpenaiSource } from "../models";
+import { revoke } from "../agent/llm/chatgptAuth";
+import { signInWithChatgpt } from "../agent/llm/chatgptSignIn";
+import { fetchPlanModels } from "../agent/llm/planModels";
+import { ChatgptPlanNoticeModal } from "./ChatgptPlanNoticeModal";
 import { RegistryEditModal } from "./RegistryEditModal";
 import { RuleEditModal } from "./RuleEditModal"; // <<< IMPORT NEW MODAL
 import { MCPServersConfigModal } from "./MCPServerEditModal";
 import { devLog } from "../utils/logger";
 import { getErrorMessage } from "../utils/errors";
-import type { ApiKeys, Provider } from "../agent/llm/providers";
-import { providerOf } from "../agent/llm/providers";
-import {
-	keyFormatWarning,
-	modelKeyWarning,
-	PROVIDER_LABEL,
-} from "../agent/llm/keys";
+import type { Provider } from "../agent/llm/providers";
+import { keyFormatWarning, modelKeyWarning } from "../agent/llm/keys";
 import { MCPServerSettingsModal } from "./MCPServerSettingsModal"; // <<< IMPORT MCP SERVER MODAL
 // Settings styles are now compiled into styles.css via hydrate-styles.css
 import {
@@ -38,6 +34,8 @@ export class HydrateSettingTab extends PluginSettingTab {
 	startIndexingButton: ButtonComponent | null = null;
 	private mcpServersContainer: HTMLElement | null = null;
 	private modelKeyWarningEl: HTMLElement | null = null;
+	// Set while "Continue with ChatGPT" waits for the browser; Cancel aborts it.
+	private signInController: AbortController | null = null;
 	private serverStatusListeners = new Map<
 		string,
 		(...args: unknown[]) => void
@@ -50,7 +48,16 @@ export class HydrateSettingTab extends PluginSettingTab {
 
 	hide(): void {
 		this.removeStatusListeners();
+		if (this.signInController) {
+			this.cancelChatgptSignIn();
+			new Notice("ChatGPT sign-in was cancelled.");
+		}
 		super.hide();
+	}
+
+	/** Aborts a pending "Continue with ChatGPT", if any. */
+	cancelChatgptSignIn(): void {
+		this.signInController?.abort();
 	}
 
 	private setupStatusListeners(): void {
@@ -107,24 +114,18 @@ export class HydrateSettingTab extends PluginSettingTab {
 		this.serverStatusListeners.clear();
 	}
 
-	private apiKeys(): ApiKeys {
-		const { settings } = this.plugin;
-		return {
-			openai: settings.openaiApiKey,
-			anthropic: settings.anthropicApiKey,
-			google: settings.googleApiKey,
-		};
-	}
-
 	// Shows or hides the warning under the Default model dropdown for the
-	// currently selected model and saved keys.
+	// currently selected model and saved keys (or ChatGPT sign-in).
 	private updateModelKeyWarning(): void {
 		const el = this.modelKeyWarningEl;
 		if (!el) return;
-		const warning = modelKeyWarning(
-			this.plugin.getSelectedModel(),
-			this.apiKeys(),
-		);
+		const modelId = this.plugin.getSelectedModel();
+		const warning =
+			this.plugin.usesChatgptPlan() && modelId.startsWith("gpt-")
+				? this.plugin.settings.chatgptSession
+					? null
+					: "Not signed in to ChatGPT. Use Continue with ChatGPT below to use this model."
+				: modelKeyWarning(modelId, this.plugin.keys());
 		el.setText(warning ?? "");
 		el.toggle(warning !== null);
 	}
@@ -243,6 +244,148 @@ export class HydrateSettingTab extends PluginSettingTab {
 			});
 	}
 
+	// OpenAI models run on an API key or on the user's ChatGPT plan.
+	private renderOpenaiSource(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		new Setting(containerEl)
+			.setName("OpenAI models")
+			.setDesc("Pay for GPT models with an OpenAI API key or your ChatGPT plan.")
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("apiKey", "OpenAI API key")
+					.addOption("chatgptPlan", "Use your ChatGPT plan")
+					.setValue(settings.openaiSource)
+					.onChange(async (value) => {
+						settings.openaiSource = value as OpenaiSource;
+						if (value === "apiKey") this.cancelChatgptSignIn();
+						await this.plugin.saveSettings();
+						// The model list and the rows below follow the source.
+						this.display();
+					}),
+			);
+
+		if (settings.openaiSource === "apiKey") {
+			this.renderApiKeyField(containerEl, {
+				provider: "openai",
+				settingKey: "openaiApiKey",
+				name: "OpenAI key",
+				desc: "Required for GPT models.",
+			});
+			return;
+		}
+
+		const planRow = new Setting(containerEl)
+			.setName("Use your ChatGPT plan")
+			.setDesc(
+				"Complete eligible AI requests in this app with usage included in your ChatGPT plan or credits balance.",
+			);
+		const session = settings.chatgptSession;
+
+		if (this.signInController) {
+			planRow.setDesc("Waiting for ChatGPT…");
+			planRow.addButton((button) =>
+				button
+					.setButtonText("Cancel")
+					.onClick(() => this.cancelChatgptSignIn()),
+			);
+			return;
+		}
+
+		if (!session) {
+			planRow.addButton((button) =>
+				button
+					.setButtonText("Continue with ChatGPT")
+					.setCta()
+					.onClick(() => void this.signInToChatgpt()),
+			);
+			return;
+		}
+
+		new Setting(containerEl)
+			.setName(session.email ? `Signed in as ${session.email}` : "Signed in to ChatGPT")
+			.setDesc(
+				`${settings.chatgptPlanModels.length} models on your plan.`,
+			)
+			.addButton((button) =>
+				button.setButtonText("Refresh models").onClick(async () => {
+					button.setDisabled(true);
+					await this.refreshPlanModels();
+					this.display();
+				}),
+			)
+			.addButton((button) =>
+				button
+					.setButtonText("Sign out")
+					.setWarning()
+					.onClick(() => void this.signOutOfChatgpt()),
+			);
+	}
+
+	private async signInToChatgpt(): Promise<void> {
+		const { settings } = this.plugin;
+		const controller = new AbortController();
+		this.signInController = controller;
+		this.display();
+		try {
+			const session = await signInWithChatgpt(
+				{
+					fetchImpl: this.plugin.chatgptFetch,
+					openBrowser: (url) => {
+						window.open(url);
+					},
+					saved: {
+						clientId: settings.chatgptClientId,
+						hostId: settings.chatgptHostId,
+						email: settings.chatgptLastEmail || undefined,
+					},
+				},
+				controller.signal,
+			);
+			// Cancelled after the browser finished: save nothing.
+			if (controller.signal.aborted) return;
+			settings.chatgptSession = session;
+			settings.chatgptClientId = session.clientId;
+			if (session.email) settings.chatgptLastEmail = session.email;
+			await this.plugin.saveSettings();
+			// A failed model list does not undo the sign-in.
+			await this.refreshPlanModels();
+			if (!settings.chatgptPlanNoticeSeen) {
+				settings.chatgptPlanNoticeSeen = true;
+				await this.plugin.saveSettings();
+				new ChatgptPlanNoticeModal(this.app).open();
+			}
+		} catch (error) {
+			if (!controller.signal.aborted) new Notice(getErrorMessage(error));
+		} finally {
+			if (this.signInController === controller) this.signInController = null;
+			this.display();
+		}
+	}
+
+	// Loads the plan's models; on failure keeps the old list and shows a Notice.
+	private async refreshPlanModels(): Promise<void> {
+		try {
+			this.plugin.settings.chatgptPlanModels = await fetchPlanModels(
+				this.plugin.chatgptKeeper,
+				this.plugin.chatgptFetch,
+			);
+			await this.plugin.saveSettings();
+		} catch (error) {
+			new Notice(getErrorMessage(error));
+		}
+	}
+
+	// Clears the tokens at once; revocation is best effort in the background.
+	// The issued client id and the host id are kept for the next sign-in.
+	private async signOutOfChatgpt(): Promise<void> {
+		const { settings } = this.plugin;
+		const session = settings.chatgptSession;
+		settings.chatgptSession = null;
+		await this.plugin.saveSettings();
+		this.display();
+		if (session) await revoke(this.plugin.chatgptFetch, session);
+	}
+
 	display(): void {
 		const { containerEl } = this;
 
@@ -256,17 +399,14 @@ export class HydrateSettingTab extends PluginSettingTab {
 				"Select the language model to use. Ensure you have the corresponding API key set.",
 			)
 			.addDropdown((dropdown) => {
-				// Add options dynamically from the allowed list
-				ALLOWED_MODELS.forEach((modelName) => {
-					dropdown.addOption(
-						modelName,
-						`${modelName} (${PROVIDER_LABEL[providerOf(modelName)]})`,
-					);
-				});
+				// OpenAI entries follow the OpenAI source (API key or ChatGPT plan)
+				for (const option of modelOptions(this.plugin.settings)) {
+					dropdown.addOption(option.id, option.label);
+				}
 
 				dropdown
 					.setValue(this.plugin.getSelectedModel()) // Use getter to ensure valid value
-					.onChange(async (value: ModelName) => {
+					.onChange(async (value) => {
 						this.plugin.settings.selectedModel = value;
 						await this.plugin.saveSettings();
 						new Notice(`Default model set to: ${value}`);
@@ -281,7 +421,8 @@ export class HydrateSettingTab extends PluginSettingTab {
 		});
 		this.updateModelKeyWarning();
 
-		const selectedModelDefaults = getModelDefaults(
+		const selectedModelDefaults = modelDefaultsFor(
+			this.plugin.settings,
 			this.plugin.getSelectedModel(),
 		);
 		this.renderTokenLimitField(containerEl, {
@@ -348,12 +489,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 		});
 		apiKeysDesc.addClass("hydrate-api-keys-desc");
 
-		this.renderApiKeyField(containerEl, {
-			provider: "openai",
-			settingKey: "openaiApiKey",
-			name: "OpenAI key",
-			desc: "Required for GPT models.",
-		});
+		this.renderOpenaiSource(containerEl);
 		this.renderApiKeyField(containerEl, {
 			provider: "anthropic",
 			settingKey: "anthropicApiKey",

@@ -7,12 +7,28 @@
  *
  * Env: OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY. A provider whose key is unset is skipped.
  * Keys are never printed. Exit code 1 if any run provider fails a check.
+ *
+ * ChatGPT plan run (signs in through the system browser; the session stays in memory only):
+ *
+ *   node /tmp/hydrate-live-smoke.cjs --chatgpt
+ *
+ * With --chatgpt only the plan run happens: it uses the first model the plan lists and the same checks.
+ * Tokens are never printed.
+ *
+ * Env for --chatgpt: CHATGPT_CLIENT_ID (an issued oaiapp_… id) and CHATGPT_HOST_ID reuse an earlier
+ * registration. Without them, each run registers a new "Hydrate" app in ChatGPT's connected apps.
+ * The run prints the issued client id and host id (they are not secrets) so you can set them next time.
  */
+import "./nodeWindowShim";
+import { execFile } from "node:child_process";
 import type { LanguageModel } from "ai";
 import { AgentSession, type SessionHooks } from "../src/agent/session";
 import { ConversationStore, type ConversationFiles } from "../src/agent/store";
 import { classifyProviderError } from "../src/agent/llm/errors";
 import { getModel as defaultGetModel, type ApiKeys } from "../src/agent/llm/providers";
+import { TokenKeeper, newHostId, type ChatgptSession } from "../src/agent/llm/chatgptAuth";
+import { signInWithChatgpt } from "../src/agent/llm/chatgptSignIn";
+import { fetchPlanModels } from "../src/agent/llm/planModels";
 import type { BackendToolCall, ToolResult } from "../src/components/HydrateView/backendTypes";
 
 const TARGETS = [
@@ -98,9 +114,12 @@ function toolResults(calls: BackendToolCall[]): ToolResult[] {
 	});
 }
 
-async function runProvider(t: (typeof TARGETS)[number], key: string): Promise<boolean> {
-	const keys: ApiKeys = { openai: "", anthropic: "", google: "" };
-	keys[t.provider] = key;
+interface RunTarget {
+	provider: (typeof TARGETS)[number]["provider"];
+	modelId: string;
+}
+
+async function runProvider(t: RunTarget, keys: ApiKeys, redact: (s: string) => string): Promise<boolean> {
 	const calls: CallRecord[] = [];
 	const agentMessages: string[] = [];
 	let thinkingChars = 0;
@@ -155,7 +174,7 @@ async function runProvider(t: (typeof TARGETS)[number], key: string): Promise<bo
 
 	const checks: [string, boolean, string?][] = [
 		[">= 2 model calls", firstSendCalls >= 2, `${firstSendCalls} calls, tools: ${toolsCalled.join(",") || "none"}`],
-		["no provider error", thrown === null && firstSendMessages === 0, thrown ? `send threw: ${classifyProviderError(thrown).userMessage.split(key).join("***")}` : `${firstSendMessages} agent message(s)`],
+		["no provider error", thrown === null && firstSendMessages === 0, thrown ? `send threw: ${redact(classifyProviderError(thrown).userMessage)}` : `${firstSendMessages} agent message(s)`],
 		["second send succeeds", secondOk],
 	];
 	if (t.provider === "google") checks.push(["thinking deltas seen", thinkingChars > 0, `${thinkingChars} chars`]);
@@ -172,13 +191,63 @@ async function runProvider(t: (typeof TARGETS)[number], key: string): Promise<bo
 	}
 	if (!ok && agentMessages.length) {
 		// Provider error text is safe to print; it never contains the key.
-		for (const m of agentMessages) console.log(`      agent message: ${m.split(key).join("***")}`);
+		for (const m of agentMessages) console.log(`      agent message: ${redact(m)}`);
 	}
 	return ok;
 }
 
+function openBrowser(url: string): void {
+	if (process.platform === "darwin") {
+		execFile("open", [url], () => {});
+	} else {
+		console.log(`Open this URL in your browser:\n${url}`);
+	}
+}
+
+async function runChatgpt(): Promise<boolean> {
+	let session: ChatgptSession | null = null;
+	console.log("Signing in with ChatGPT. Finish in the browser (5 minute limit).");
+	const saved = {
+		clientId: process.env.CHATGPT_CLIENT_ID || null,
+		hostId: process.env.CHATGPT_HOST_ID || newHostId(),
+	};
+	session = await signInWithChatgpt({ fetchImpl: fetch, openBrowser, saved }, AbortSignal.timeout(5 * 60_000));
+	console.log(`CHATGPT_CLIENT_ID=${session.clientId} CHATGPT_HOST_ID=${session.hostId}`);
+	const keeper = new TokenKeeper(
+		fetch,
+		() => session,
+		async (s) => {
+			session = s;
+		},
+	);
+	const models = await fetchPlanModels(keeper, fetch);
+	const first = models[0];
+	if (!first) {
+		console.log("FAIL  the plan lists no models");
+		return false;
+	}
+	const keys: ApiKeys = { openai: "", anthropic: "", google: "", openaiPlan: keeper, openaiPlanModels: models.map((m) => m.slug) };
+	const redact = (s: string): string => {
+		let out = s;
+		for (const secret of [session?.accessToken, session?.refreshToken, session?.idToken]) {
+			if (secret) out = out.split(secret).join("***");
+		}
+		return out;
+	};
+	return runProvider({ provider: "openai", modelId: first.slug }, keys, redact);
+}
+
 async function main(): Promise<void> {
 	let failed = false;
+	if (process.argv.includes("--chatgpt")) {
+		try {
+			failed = !(await runChatgpt());
+		} catch (e) {
+			failed = true;
+			console.log(`FAIL  chatgpt: ${e instanceof Error ? e.message : "unknown error"}`);
+		}
+		process.exit(failed ? 1 : 0);
+	}
 	for (const t of TARGETS) {
 		const key = process.env[t.env];
 		if (!key) {
@@ -186,7 +255,9 @@ async function main(): Promise<void> {
 			continue;
 		}
 		try {
-			if (!(await runProvider(t, key))) failed = true;
+			const keys: ApiKeys = { openai: "", anthropic: "", google: "" };
+			keys[t.provider] = key;
+			if (!(await runProvider(t, keys, (s) => s.split(key).join("***")))) failed = true;
 		} catch (e) {
 			failed = true;
 			console.log(`FAIL  ${t.provider}: ${String(e instanceof Error ? e.message : e).split(key).join("***")}`);
