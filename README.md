@@ -23,7 +23,7 @@ You can use your ChatGPT plan instead of an OpenAI API key.
 - Go to Settings → Hydrate. Choose "Continue with ChatGPT". Finish the sign-in in your browser.
 - OpenAI models then run on your ChatGPT plan. Hydrate shows "Using ChatGPT plan" while this is on.
 - Usage counts against your ChatGPT plan or credits. See it at [chatgpt.com/settings/usage](https://chatgpt.com/settings/usage).
-- To sign out, go to Settings → Hydrate and choose sign out. You can also pick an API key as the OpenAI source.
+- To sign out, go to Settings → Hydrate and click **Sign out**. You can also pick an API key as the OpenAI source.
 - Hydrate saves the sign-in tokens in the plugin's `data.json`, as it does for API keys. It never logs them. It sends them only to `auth.openai.com` and `api.openai.com`.
 - Embeddings still need their own key or server.
 
