@@ -16,9 +16,21 @@ Hydrate is free and open source under the [Apache License 2.0](LICENSE). The age
 
 Hydrate uses your own API key for OpenAI, Anthropic or Google. Add the key in the plugin settings and choose a model.
 
+### Use your ChatGPT plan
+
+You can use your ChatGPT plan instead of an OpenAI API key.
+
+- Go to Settings → Hydrate. Choose "Continue with ChatGPT". Finish the sign-in in your browser.
+- OpenAI models then run on your ChatGPT plan. Hydrate shows "Using ChatGPT plan" while this is on.
+- Usage counts against your ChatGPT plan or credits. See it at [chatgpt.com/settings/usage](https://chatgpt.com/settings/usage).
+- To sign out, go to Settings → Hydrate and choose sign out. You can also pick an API key as the OpenAI source.
+- Hydrate saves the sign-in tokens in the plugin's `data.json`, as it does for API keys. It never logs them. It sends them only to `auth.openai.com` and `api.openai.com`.
+- Embeddings still need their own key or server.
+
 ### Network use
 
 - Prompts, chat history and any vault content the agent reads are sent directly to the model provider you choose.
+- If you sign in with ChatGPT, Hydrate also contacts `auth.openai.com` to sign in, refresh and sign out. Model calls and the model list go to `api.openai.com`.
 - Embeddings are sent to the embedding endpoint you configure (a local server such as LM Studio keeps them on your machine).
 - Image URLs the agent fetches are downloaded directly from their hosts.
 - MCP servers you configure receive the tool calls and data the agent sends to them.
