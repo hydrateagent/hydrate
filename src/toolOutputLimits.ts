@@ -1,6 +1,6 @@
 // Pure helpers — no Obsidian imports, so they stay unit-testable.
-// Caps mirror the backend's context-management design: the plugin cuts
-// oversized tool output at the edge before it crosses the network.
+// Edge caps: the plugin cuts oversized tool output before it reaches the
+// agent, which applies its own hard cap in src/agent/context/toolResults.ts.
 
 import { isImageToolResult } from "./imageTools";
 
@@ -28,7 +28,7 @@ export function capToolResult(
 		);
 	}
 	// Image results are size-bounded at source (MAX_IMAGE_BYTES) and must
-	// survive intact — mirrors the backend's enforce_tool_result_cap exemption.
+	// survive intact — matches the image exemption in toolResults.ts's cap.
 	if (isImageToolResult(result)) {
 		return result;
 	}

@@ -1,6 +1,5 @@
 /**
- * HTTP client utility using native fetch.
- * CORS is properly configured on the backend for app://obsidian.md origin.
+ * HTTP client utility using native fetch (used for remote embeddings).
  */
 
 interface HttpRequestOptions {

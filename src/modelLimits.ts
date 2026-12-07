@@ -1,7 +1,5 @@
-// Mirror of the per-model token-limit defaults in src/model_limits.py
-// (backend `CONTEXT_WINDOWS` + the output-limit table) — keep in sync.
-// Precedent: ALLOWED_MODELS in main.ts mirrors backend agent.py's model
-// list the same way.
+// Per-model token-limit defaults and override bounds. src/agent/limits.ts
+// resolves them (with any user overrides) into the agent's context limits.
 
 export type TokenLimits = {
 	input: number;
@@ -41,9 +39,8 @@ export const FALLBACK_TOKEN_LIMITS: TokenLimits = {
 	input: 200_000,
 };
 
-// Mirrors the backend clamp bounds (plan's Global Constraints: "Backend
-// clamps overrides to sane bounds") — the settings UI rejects overrides
-// outside these ranges before they're ever sent.
+// Override bounds: the settings UI rejects values outside these ranges and
+// src/agent/limits.ts clamps to them.
 export const OUTPUT_LIMIT_RANGE = { min: 256, max: 131_072 };
 export const INPUT_LIMIT_RANGE = { min: 8_192, max: 2_000_000 };
 

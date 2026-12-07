@@ -1,4 +1,4 @@
-// Shared contract with the backend's image_results.py — keep in sync.
+// Image tool result shape; src/agent/context/toolResults.ts turns it into model messages.
 export interface ImageToolResult {
 	type: "image";
 	mime_type: string;
@@ -32,8 +32,8 @@ export function mimeTypeForPath(path: string): string | null {
 
 const SUPPORTED_MIMES = new Set(Object.values(MIME_BY_EXT));
 
-// Must stay aligned with the backend's _SUPPORTED_MEDIA_TYPES: anything
-// outside this set would cross the wire only to be rejected server-side.
+// Must stay aligned with SUPPORTED_MEDIA_TYPES in
+// src/agent/context/toolResults.ts, which rejects anything outside this set.
 export function isSupportedMime(mime: string): boolean {
 	return SUPPORTED_MIMES.has(mime);
 }

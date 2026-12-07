@@ -127,7 +127,7 @@ interface MemoryEntry {
 
 /**
  * Lists memory files under MEMORIES_FOLDER and renders the compact index
- * sent with every /chat request. Entries are ordered most-recently-relevant
+ * sent with every chat message. Entries are ordered most-recently-relevant
  * first (sort key = max(file mtime, lastUsed[path])); when the rendered
  * index would exceed MAX_MEMORY_INDEX_CHARS, the least-recently-relevant
  * entries are dropped one at a time — budget check included — until it
