@@ -5,6 +5,7 @@ import {
 	Notice,
 	ButtonComponent,
 	Modal,
+	type DropdownComponent,
 } from "obsidian";
 import HydratePlugin from "../main"; // Corrected path & ADDED IMPORTS
 import { INPUT_LIMIT_RANGE, OUTPUT_LIMIT_RANGE } from "../modelLimits";
@@ -18,7 +19,7 @@ import { RuleEditModal } from "./RuleEditModal"; // <<< IMPORT NEW MODAL
 import { MCPServersConfigModal } from "./MCPServerEditModal";
 import { devLog } from "../utils/logger";
 import { getErrorMessage } from "../utils/errors";
-import type { Provider } from "../agent/llm/providers";
+import { normalizeBaseUrl, type Provider } from "../agent/llm/providers";
 import { keyFormatWarning, modelKeyWarning } from "../agent/llm/keys";
 import { MCPServerSettingsModal } from "./MCPServerSettingsModal"; // <<< IMPORT MCP SERVER MODAL
 // Settings styles are now compiled into styles.css via hydrate-styles.css
@@ -34,6 +35,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 	startIndexingButton: ButtonComponent | null = null;
 	private mcpServersContainer: HTMLElement | null = null;
 	private modelKeyWarningEl: HTMLElement | null = null;
+	private modelDropdown: DropdownComponent | null = null;
 	// Set while "Continue with ChatGPT" waits for the browser; Cancel aborts it.
 	private signInController: AbortController | null = null;
 	private serverStatusListeners = new Map<
@@ -114,6 +116,20 @@ export class HydrateSettingTab extends PluginSettingTab {
 		this.serverStatusListeners.clear();
 	}
 
+	// Rebuilds the Default model entries (OpenAI entries follow the OpenAI
+	// source; the custom model follows the custom provider fields) and
+	// selects the saved model, or the fallback when it is not offered.
+	private refreshModelDropdown(): void {
+		const dropdown = this.modelDropdown;
+		if (!dropdown) return;
+		dropdown.selectEl.empty();
+		for (const option of modelOptions(this.plugin.settings)) {
+			dropdown.addOption(option.id, option.label);
+		}
+		dropdown.setValue(this.plugin.getSelectedModel());
+		this.updateModelKeyWarning();
+	}
+
 	// Shows or hides the warning under the Default model dropdown for the
 	// currently selected model and saved keys (or ChatGPT sign-in).
 	private updateModelKeyWarning(): void {
@@ -138,9 +154,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 		containerEl: HTMLElement,
 		opts: {
 			provider: Provider;
-			settingKey: "openaiApiKey" | "anthropicApiKey" | "googleApiKey";
+			settingKey: "openaiApiKey" | "anthropicApiKey" | "googleApiKey" | "customApiKey";
 			name: string;
 			desc: string;
+			placeholder?: string;
 		},
 	): void {
 		const setting = new Setting(containerEl).setName(opts.name);
@@ -153,7 +170,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 
 		setting.addText((text) => {
 			let visible = false;
-			text.setPlaceholder("API key")
+			text.setPlaceholder(opts.placeholder ?? "API key")
 				.setValue(this.plugin.settings[opts.settingKey])
 				.onChange(async (value) => {
 					this.plugin.settings[opts.settingKey] = value.trim();
@@ -386,6 +403,115 @@ export class HydrateSettingTab extends PluginSettingTab {
 		if (session) await revoke(this.plugin.chatgptFetch, session);
 	}
 
+	// The custom OpenAI-compatible provider: a switch, and when on its
+	// connection fields. Edits save at once and refresh the model picker.
+	private renderCustomProvider(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		const save = async () => {
+			await this.plugin.saveSettings();
+			this.refreshModelDropdown();
+		};
+
+		new Setting(containerEl).setName("Custom provider").setHeading();
+		new Setting(containerEl)
+			.setName("Use a custom provider")
+			.setDesc(
+				"Connect any OpenAI-compatible server, such as Ollama, LM Studio or OpenRouter.",
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(settings.customProviderEnabled)
+					.onChange(async (value) => {
+						settings.customProviderEnabled = value;
+						await this.plugin.saveSettings();
+						this.display();
+					}),
+			);
+		if (!settings.customProviderEnabled) return;
+
+		const baseUrlSetting = new Setting(containerEl).setName("Base URL");
+		const baseUrlDesc =
+			"The server's OpenAI-compatible address, usually ending in /v1.";
+		const showBaseUrlDesc = (value: string) => {
+			const bad = value.trim() !== "" && !/^https?:\/\//i.test(value.trim());
+			baseUrlSetting.setDesc(
+				bad ? "The base URL must start with http:// or https://." : baseUrlDesc,
+			);
+			baseUrlSetting.descEl.toggleClass("mod-warning", bad);
+			return !bad;
+		};
+		showBaseUrlDesc(settings.customBaseUrl);
+		baseUrlSetting.addText((text) =>
+			text
+				.setPlaceholder("http://localhost:11434/v1")
+				.setValue(settings.customBaseUrl)
+				.onChange(async (value) => {
+					if (!showBaseUrlDesc(value)) return;
+					settings.customBaseUrl = normalizeBaseUrl(value);
+					await save();
+				}),
+		);
+
+		new Setting(containerEl)
+			.setName("Model")
+			.setDesc("The model name the server expects.")
+			.addText((text) =>
+				text
+					.setPlaceholder("qwen3:32b")
+					.setValue(settings.customModel)
+					.onChange(async (value) => {
+						settings.customModel = value.trim();
+						await save();
+					}),
+			);
+
+		this.renderApiKeyField(containerEl, {
+			provider: "custom",
+			settingKey: "customApiKey",
+			name: "API key",
+			desc: "Leave empty if the server needs no key",
+		});
+
+		new Setting(containerEl)
+			.setName("Context window")
+			.setDesc(
+				"Tokens the model accepts at once. Ollama defaults to a small window unless you raise it on the server.",
+			)
+			.addText((text) => {
+				text.setPlaceholder("32768")
+					.setValue(String(settings.customContextWindow))
+					.onChange(async (value) => {
+						const parsed = Number(value.trim());
+						if (
+							!Number.isInteger(parsed) ||
+							parsed < INPUT_LIMIT_RANGE.min ||
+							parsed > INPUT_LIMIT_RANGE.max
+						) {
+							new Notice(
+								`Context window must be a whole number between ${INPUT_LIMIT_RANGE.min.toLocaleString()} and ${INPUT_LIMIT_RANGE.max.toLocaleString()}.`,
+							);
+							return;
+						}
+						settings.customContextWindow = parsed;
+						await save();
+					});
+				text.inputEl.type = "number";
+				text.inputEl.min = String(INPUT_LIMIT_RANGE.min);
+			});
+
+		new Setting(containerEl)
+			.setName("Model can see images")
+			.setDesc("Turn on only if the model accepts image input.")
+			.addToggle((toggle) =>
+				toggle
+					.setValue(settings.customSupportsImages)
+					.onChange(async (value) => {
+						settings.customSupportsImages = value;
+						await this.plugin.saveSettings();
+					}),
+			);
+	}
+
 	display(): void {
 		const { containerEl } = this;
 
@@ -399,13 +525,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 				"Select the language model to use. Ensure you have the corresponding API key set.",
 			)
 			.addDropdown((dropdown) => {
-				// OpenAI entries follow the OpenAI source (API key or ChatGPT plan)
-				for (const option of modelOptions(this.plugin.settings)) {
-					dropdown.addOption(option.id, option.label);
-				}
+				this.modelDropdown = dropdown;
+				this.refreshModelDropdown();
 
 				dropdown
-					.setValue(this.plugin.getSelectedModel()) // Use getter to ensure valid value
 					.onChange(async (value) => {
 						this.plugin.settings.selectedModel = value;
 						await this.plugin.saveSettings();
@@ -502,6 +625,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 			name: "Google key",
 			desc: "Required for Gemini models.",
 		});
+		this.renderCustomProvider(containerEl);
 		// --- End API keys ---
 
 		// --- Format & context registry section ---

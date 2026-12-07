@@ -85,6 +85,13 @@ export const DEFAULT_SETTINGS: HydratePluginSettings = {
 	chatgptPlanModels: [],
 	chatgptPlanNoticeSeen: false,
 	chatgptLastEmail: "",
+
+	customProviderEnabled: false,
+	customBaseUrl: "",
+	customModel: "",
+	customApiKey: "",
+	customContextWindow: 32768,
+	customSupportsImages: false,
 };
 
 function hasHostId(data: unknown): boolean {

@@ -7,6 +7,7 @@ import {
 	modelDefaultsFor,
 	modelOptions,
 	validSelectedModel,
+	customImageRefusal,
 	type ModelSettings,
 } from "./models";
 
@@ -103,5 +104,56 @@ describe("plan context window", () => {
 	it("ignores the plan window with the API key source or no window", () => {
 		expect(limitOverridesFor(settings(), "gpt-6.2-sol")).toBeUndefined();
 		expect(limitOverridesFor(settings({ openaiSource: "chatgptPlan" }), "gpt-6-luna")).toBeUndefined();
+	});
+});
+
+const customOn = {
+	customProviderEnabled: true,
+	customBaseUrl: "http://localhost:11434/v1",
+	customModel: "qwen3:32b",
+	customContextWindow: 32768,
+	customSupportsImages: false,
+} satisfies Partial<ModelSettings>;
+
+describe("custom provider model", () => {
+	it("appends the custom entry last when complete", () => {
+		const opts = modelOptions(settings(customOn));
+		expect(opts[opts.length - 1]).toEqual({ id: "custom:qwen3:32b", label: "qwen3:32b (Custom)" });
+		expect(opts).toHaveLength(ALLOWED_MODELS.length + 1);
+	});
+	it.each([
+		["disabled", { customProviderEnabled: false }],
+		["no base URL", { customBaseUrl: "  " }],
+		["no model", { customModel: "" }],
+	])("omits the entry when %s", (_n, over) => {
+		expect(modelOptions(settings({ ...customOn, ...over })).map((o) => o.id)).toEqual([...ALLOWED_MODELS]);
+	});
+	it("falls back to gpt-6-luna when the saved custom model is no longer offered", () => {
+		expect(validSelectedModel(settings({ selectedModel: "custom:x", customProviderEnabled: false }))).toBe("gpt-6-luna");
+		expect(validSelectedModel(settings({ ...customOn, selectedModel: "custom:other" }))).toBe("gpt-6-luna");
+		expect(validSelectedModel(settings({ ...customOn, selectedModel: "custom:qwen3:32b" }))).toBe("custom:qwen3:32b");
+	});
+	it("defaults input to the window and output to min(8192, window/4)", () => {
+		const id = "custom:qwen3:32b";
+		expect(modelDefaultsFor(settings({ ...customOn, customContextWindow: 8192 }), id)).toEqual({ input: 8192, output: 2048 });
+		expect(modelDefaultsFor(settings({ ...customOn, customContextWindow: 131072 }), id)).toEqual({ input: 131072, output: 8192 });
+	});
+	it("uses the custom defaults as limit overrides, user values winning", () => {
+		const id = "custom:qwen3:32b";
+		expect(limitOverridesFor(settings({ ...customOn, customContextWindow: 8192 }), id)).toEqual({ input: 8192, output: 2048 });
+		const s = settings({ ...customOn, modelTokenLimits: { [id]: { output: 1000 } } });
+		expect(limitOverridesFor(s, id)).toEqual({ input: 32768, output: 1000 });
+	});
+});
+
+describe("customImageRefusal", () => {
+	const text =
+		"This custom model is set up without image support. Turn on \u201CModel can see images\u201D in Settings \u2192 Hydrate to send images.";
+	it("refuses for a custom model with images off", () => {
+		expect(customImageRefusal(settings(customOn), "custom:qwen3:32b")).toBe(text);
+	});
+	it("allows custom with images on, and every other model", () => {
+		expect(customImageRefusal(settings({ ...customOn, customSupportsImages: true }), "custom:qwen3:32b")).toBeNull();
+		expect(customImageRefusal(settings(customOn), "gpt-6-luna")).toBeNull();
 	});
 });

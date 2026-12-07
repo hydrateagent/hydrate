@@ -126,6 +126,14 @@ export interface HydratePluginSettings {
 	chatgptPlanNoticeSeen: boolean;
 	// Email of the last ChatGPT sign-in, kept after sign-out as a login hint.
 	chatgptLastEmail: string;
+
+	// --- Custom OpenAI-compatible provider (Ollama, LM Studio, OpenRouter, ...) ---
+	customProviderEnabled: boolean;
+	customBaseUrl: string;
+	customModel: string;
+	customApiKey: string; // Sent only to customBaseUrl, and only when non-empty
+	customContextWindow: number;
+	customSupportsImages: boolean;
 }
 
 export const REACT_HOST_VIEW_TYPE = "hydrate-react-host"; // Define type for React host

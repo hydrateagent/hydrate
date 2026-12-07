@@ -11,6 +11,9 @@ export type ProviderErrorType =
 	| "plan_reauth"
 	| "plan_unavailable"
 	| "plan_unsupported"
+	| "custom_unreachable"
+	| "custom_auth"
+	| "custom_not_found"
 	| "unknown";
 export interface ProviderErrorInfo {
 	type: ProviderErrorType;
@@ -43,6 +46,9 @@ const MESSAGES: Record<ProviderErrorType, string> = {
 	plan_reauth: "Sign in with ChatGPT again in Settings \u2192 Hydrate.",
 	plan_unavailable: "ChatGPT plan usage is unavailable right now. Try again in a moment.",
 	plan_unsupported: "This request uses a feature your ChatGPT plan does not support here: unknown.",
+	custom_unreachable: "Could not reach the custom provider. Is the server running?",
+	custom_auth: "The custom provider rejected the API key.",
+	custom_not_found: "The custom provider has no such model.",
 	unknown:
 		"Sorry, an unexpected error occurred while processing your request. Please try again — the details are in the server logs.",
 };
@@ -126,7 +132,29 @@ function stringifySafe(v: unknown): string {
 	}
 }
 
-export function classifyProviderError(err: unknown): ProviderErrorInfo {
+/** Where a custom-provider request went; lets its errors name the server and model. */
+export interface CustomErrorContext {
+	baseUrl: string;
+	model: string;
+}
+
+const UNREACHABLE_RE = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|timed out|cannot connect|fetch failed/i;
+
+function customError(
+	text: string,
+	status: number | undefined,
+	custom: CustomErrorContext,
+): ProviderErrorInfo | null {
+	const make = (type: ProviderErrorType, userMessage: string): ProviderErrorInfo => ({ type, tokenGap: null, userMessage });
+	if (status === 401 || status === 403) return make("custom_auth", MESSAGES.custom_auth);
+	if (status === 404)
+		return make("custom_not_found", `The custom provider has no model \u201C${custom.model}\u201D at ${custom.baseUrl}.`);
+	if (status === undefined && UNREACHABLE_RE.test(text))
+		return make("custom_unreachable", `Could not reach ${custom.baseUrl}. Is the server running?`);
+	return null;
+}
+
+export function classifyProviderError(err: unknown, custom?: CustomErrorContext): ProviderErrorInfo {
 	const inner = unwrap(err);
 	if (inner instanceof ChatgptAuthError) {
 		return inner.reauth
@@ -144,6 +172,11 @@ export function classifyProviderError(err: unknown): ProviderErrorInfo {
 		text = stringifySafe(inner);
 	}
 	const lowered = text.toLowerCase();
+
+	if (custom) {
+		const info = customError(text, status, custom);
+		if (info) return info;
+	}
 
 	const plan = findPlanError(text);
 	if (plan) {

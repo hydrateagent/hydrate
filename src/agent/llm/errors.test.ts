@@ -162,3 +162,35 @@ describe("ChatGPT plan errors", () => {
 		expect(isPlanLimitBody("")).toBe(false);
 	});
 });
+
+describe("custom provider errors", () => {
+	const custom = { baseUrl: "http://localhost:11434/v1", model: "qwen3:32b" };
+	it.each([
+		["connect ECONNREFUSED 127.0.0.1:11434"],
+		["getaddrinfo ENOTFOUND my.host"],
+		["Request timed out: connect exceeded 15000ms"],
+		["Request timed out: no data for 60000ms"],
+	])("reports an unreachable server for %s", (msg) => {
+		const r = classifyProviderError(apiError({ message: `Cannot connect to API: ${msg}` }), custom);
+		expect(r.type).toBe("custom_unreachable");
+		expect(r.userMessage).toBe("Could not reach http://localhost:11434/v1. Is the server running?");
+		expect(classifyProviderError(new Error(msg), custom).type).toBe("custom_unreachable");
+	});
+	it("reports a rejected key for 401 and 403", () => {
+		for (const statusCode of [401, 403]) {
+			const r = classifyProviderError(apiError({ message: "x", statusCode }), custom);
+			expect(r.type).toBe("custom_auth");
+			expect(r.userMessage).toBe("The custom provider rejected the API key.");
+		}
+	});
+	it("reports a missing model for 404", () => {
+		const r = classifyProviderError(apiError({ message: "x", statusCode: 404 }), custom);
+		expect(r.type).toBe("custom_not_found");
+		expect(r.userMessage).toBe("The custom provider has no model \u201Cqwen3:32b\u201D at http://localhost:11434/v1.");
+	});
+	it("leaves other errors and non-custom calls alone", () => {
+		expect(classifyProviderError(apiError({ message: "x", statusCode: 429 }), custom).type).toBe("rate_limit");
+		expect(classifyProviderError(apiError({ message: "x", statusCode: 401 })).type).toBe("auth");
+		expect(classifyProviderError(new Error("connect ECONNREFUSED 1.2.3.4:1")).type).toBe("unknown");
+	});
+});

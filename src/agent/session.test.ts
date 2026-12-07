@@ -425,6 +425,32 @@ describe("AgentSession", () => {
 		expect(log.agent[0]).not.toContain("429");
 	});
 
+	it("drops the image tools for a custom model without image support", async () => {
+		const toolNames = async (supportsImages?: (id: string) => boolean) => {
+			const model = scripted([{ text: "ok" }]);
+			const { deps } = setup({ model });
+			const s = await AgentSession.open({ ...deps, ...(supportsImages ? { supportsImages } : {}) }, null, {});
+			await s.send({ text: "hi" }, hooks().h, signal());
+			return (model.doStreamCalls[0].tools ?? []).map((t) => t.name);
+		};
+		expect(await toolNames()).toContain("readImage");
+		expect(await toolNames(() => true)).toContain("readImage");
+		expect(await toolNames(() => false)).not.toContain("readImage");
+	});
+
+	it("shows the custom unreachable message with the base URL", async () => {
+		const model = scripted([new APICallError({ message: "Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11434", url: "x", requestBodyValues: {}, isRetryable: false })]);
+		const { deps } = setup({
+			model,
+			modelId: "custom:qwen3:32b",
+			keys: { openai: "", anthropic: "", google: "", custom: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:32b" } },
+		});
+		const s = await AgentSession.open(deps, null, {});
+		const { h, log } = hooks();
+		await s.send({ text: "hi" }, h, signal());
+		expect(log.agent).toEqual(["Could not reach http://localhost:11434/v1. Is the server running?"]);
+	});
+
 	it("missing key shows configuration error", async () => {
 		const { store, deps } = setup({
 			model: scripted([]),

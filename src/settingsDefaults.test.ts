@@ -364,4 +364,20 @@ describe("model upgrades", () => {
 		const s = normalizeSettings({ openaiApiKey: "sk-a\n", anthropicApiKey: "  sk-b ", googleApiKey: "g\r\n" });
 		expect([s.openaiApiKey, s.anthropicApiKey, s.googleApiKey]).toEqual(["sk-a", "sk-b", "g"]);
 	});
+
+	it("fills the custom provider defaults", () => {
+		const s = normalizeSettings({});
+		expect([
+			s.customProviderEnabled,
+			s.customBaseUrl,
+			s.customModel,
+			s.customApiKey,
+			s.customContextWindow,
+			s.customSupportsImages,
+		]).toEqual([false, "", "", "", 32768, false]);
+	});
+	it("keeps saved custom provider values", () => {
+		const s = normalizeSettings({ customProviderEnabled: true, customBaseUrl: "http://h/v1", customContextWindow: 8192 });
+		expect([s.customProviderEnabled, s.customBaseUrl, s.customContextWindow]).toEqual([true, "http://h/v1", 8192]);
+	});
 });

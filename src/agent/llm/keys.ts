@@ -14,6 +14,7 @@ const KEY_PREFIX: Record<Exclude<Provider, "custom">, string> = {
 	google: "AIza",
 };
 
+// For the custom provider this is its base URL, so a missing value means it is not configured.
 export function keyFor(provider: Provider, keys: ApiKeys): string {
 	return provider === "custom" ? (keys.custom?.baseUrl ?? "") : keys[provider];
 }

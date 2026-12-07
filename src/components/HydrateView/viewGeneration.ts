@@ -1,5 +1,5 @@
 import { generateOnce, OutputLimitError } from "../../agent/oneShot";
-import { ConfigError, type ApiKeys } from "../../agent/llm/providers";
+import { ConfigError, isCustomModel, type ApiKeys } from "../../agent/llm/providers";
 import { classifyProviderError } from "../../agent/llm/errors";
 
 /** The slice of the view that generation needs (keeps this module free of obsidian imports). */
@@ -20,10 +20,12 @@ export async function generateViewText(
 	prompt: string,
 	generate: typeof generateOnce = generateOnce,
 ): Promise<string> {
+	const modelId = view.plugin.getSelectedModel();
+	const keys = view.plugin.keys();
 	try {
 		return await generate({
-			modelId: view.plugin.getSelectedModel(),
-			keys: view.plugin.keys(),
+			modelId,
+			keys,
 			system,
 			prompt,
 		});
@@ -31,7 +33,7 @@ export async function generateViewText(
 		throw new Error(
 			e instanceof ConfigError || e instanceof OutputLimitError
 				? e.message
-				: classifyProviderError(e).userMessage,
+				: classifyProviderError(e, isCustomModel(modelId) ? keys.custom : undefined).userMessage,
 		);
 	}
 }

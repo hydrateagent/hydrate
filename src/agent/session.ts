@@ -10,7 +10,7 @@ import { truncateHead } from "./context/truncateHead";
 import { CONTRACT } from "./contract";
 import { resolveContextLimits } from "./limits";
 import { classifyProviderError, isAbortError } from "./llm/errors";
-import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOf, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
+import { ConfigError, getModel as defaultGetModel, isCustomModel, pickSummarizer, providerOf, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
 import { streamToText } from "./oneShot";
 import { buildSystemPrompt } from "./prompts";
 import { runStep, stripOpenaiState, type StepResult } from "./step";
@@ -39,6 +39,8 @@ export interface SessionDeps {
 	modelId: () => string;
 	limitOverrides: (modelId: string) => TokenLimitOverrides | undefined;
 	mcpTools: () => MCPToolSchemaWithMetadata[];
+	/** False drops the image tools for that model; absent means every model sees images. */
+	supportsImages?: (modelId: string) => boolean;
 	getModel?: typeof defaultGetModel; // injectable for tests
 }
 
@@ -131,7 +133,9 @@ export class AgentSession {
 		const modelId = deps.modelId();
 		const keys = deps.keys();
 		const overrides = deps.limitOverrides(modelId);
-		const { tools, mcpRouting } = buildToolSet(deps.mcpTools());
+		const { tools, mcpRouting } = buildToolSet(deps.mcpTools(), undefined, {
+			images: deps.supportsImages?.(modelId) ?? true,
+		});
 
 		const userContent: UserContent = [
 			{ type: "text", text: input.text },
@@ -159,9 +163,10 @@ export class AgentSession {
 			await persist();
 			throw abortError();
 		};
+		const customContext = isCustomModel(modelId) && keys.custom ? keys.custom : undefined;
 		// Logs the error class only; never message text, bodies, URLs, headers or chat content.
 		const reportError = (e: unknown): string => {
-			const info = classifyProviderError(e);
+			const info = classifyProviderError(e, customContext);
 			const status = (e as { statusCode?: unknown } | null)?.statusCode;
 			console.error("[Hydrate] agent error", {
 				type: info.type,
@@ -181,7 +186,8 @@ export class AgentSession {
 				model: getModel(id, keys),
 				system: prompt,
 				prompt: transcript,
-				maxOutputTokens: getModelDefaults(id).output,
+				// A custom model has no built-in limits: use the configured ones.
+				maxOutputTokens: isCustomModel(id) ? resolveContextLimits(id, overrides).output : getModelDefaults(id).output,
 				abortSignal: sig,
 				providerOptions: providerOptionsFor(id, { plan: usesPlan(id, keys) }),
 				maxRetries: 2,
