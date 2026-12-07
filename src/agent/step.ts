@@ -69,7 +69,7 @@ function withoutOpenaiKey(p: Part): Part {
 }
 
 const hasOpenaiKey = (p: Part): boolean =>
-	"openai" in ((p.providerOptions ?? {}) as object) || "openai" in ((p.providerMetadata ?? {}) as object);
+	"openai" in (p.providerOptions ?? {}) || "openai" in (p.providerMetadata ?? {});
 
 /**
  * For a change of OpenAI account (API key ↔ ChatGPT plan): drops OpenAI
