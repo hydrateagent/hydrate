@@ -70,7 +70,9 @@ export async function startLoopback(opts: {
 	}
 	const cancel = () =>
 		finish(() =>
-			settle.fail(new ChatgptAuthError("cancelled", "Sign-in was cancelled.")),
+			settle.fail(
+				new ChatgptAuthError("cancelled", "Sign-in was cancelled."),
+			),
 		);
 	function onAbort(): void {
 		cancel();
@@ -92,11 +94,25 @@ export async function startLoopback(opts: {
 		);
 	}
 
+	server.on("error", (err) =>
+		finish(() =>
+			settle.fail(
+				new ChatgptAuthError(
+					"listener_error",
+					`Sign-in failed: ${err.message}.`,
+				),
+			),
+		),
+	);
+
 	timer = window.setTimeout(
 		() =>
 			finish(() =>
 				settle.fail(
-					new ChatgptAuthError("timeout", "Sign-in timed out. Try again."),
+					new ChatgptAuthError(
+						"timeout",
+						"Sign-in timed out. Try again.",
+					),
 				),
 			),
 		opts.timeoutMs,

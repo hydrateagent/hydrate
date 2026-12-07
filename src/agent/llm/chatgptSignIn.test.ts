@@ -1,5 +1,6 @@
 // @vitest-environment node
 import http from "http";
+import net from "net";
 import { describe, expect, it, vi } from "vitest";
 import { ChatgptAuthError } from "./chatgptAuth";
 import { signInWithChatgpt } from "./chatgptSignIn";
@@ -8,12 +9,20 @@ import { signInWithChatgpt } from "./chatgptSignIn";
 
 function get(url: string): Promise<number> {
 	return new Promise((resolve, reject) => {
-		http
-			.get(url, (res) => {
-				res.resume();
-				res.on("end", () => resolve(res.statusCode ?? 0));
-			})
-			.on("error", reject);
+		http.get(url, (res) => {
+			res.resume();
+			res.on("end", () => resolve(res.statusCode ?? 0));
+		}).on("error", reject);
+	});
+}
+
+function freePort(): Promise<number> {
+	return new Promise((resolve) => {
+		const srv = net.createServer();
+		srv.listen(0, "127.0.0.1", () => {
+			const p = (srv.address() as net.AddressInfo).port;
+			srv.close(() => resolve(p));
+		});
 	});
 }
 
@@ -83,6 +92,7 @@ describe("signInWithChatgpt", () => {
 				fetchImpl: s.fetchImpl as unknown as typeof fetch,
 				openBrowser: s.openBrowser,
 				saved,
+				ports: [await freePort()],
 			},
 			new AbortController().signal,
 		);
@@ -112,7 +122,12 @@ describe("signInWithChatgpt", () => {
 			{
 				fetchImpl: s.fetchImpl as unknown as typeof fetch,
 				openBrowser: s.openBrowser,
-				saved: { clientId: "oaiapp_9", hostId: "urn:uuid:h", email: "x@y.z" },
+				saved: {
+					clientId: "oaiapp_9",
+					hostId: "urn:uuid:h",
+					email: "x@y.z",
+				},
+				ports: [await freePort()],
 			},
 			new AbortController().signal,
 		);
@@ -130,6 +145,7 @@ describe("signInWithChatgpt", () => {
 					fetchImpl: s.fetchImpl as unknown as typeof fetch,
 					openBrowser: s.openBrowser,
 					saved,
+					ports: [await freePort()],
 				},
 				new AbortController().signal,
 			),
@@ -150,6 +166,7 @@ describe("signInWithChatgpt", () => {
 					fetchImpl: s.fetchImpl as unknown as typeof fetch,
 					openBrowser: s.openBrowser,
 					saved,
+					ports: [await freePort()],
 				},
 				new AbortController().signal,
 			),
@@ -171,12 +188,14 @@ describe("signInWithChatgpt", () => {
 				fetchImpl: s.fetchImpl as unknown as typeof fetch,
 				openBrowser: s.openBrowser,
 				saved,
+				ports: [await freePort()],
 			},
 			new AbortController().signal,
 		);
 		await expect(p).rejects.toMatchObject({
 			code: "plan_scope_missing",
-			message: "ChatGPT did not grant plan access. Try again and allow it.",
+			message:
+				"ChatGPT did not grant plan access. Try again and allow it.",
 		});
 	});
 
@@ -194,6 +213,7 @@ describe("signInWithChatgpt", () => {
 				fetchImpl: s.fetchImpl as unknown as typeof fetch,
 				openBrowser: s.openBrowser,
 				saved,
+				ports: [await freePort()],
 			},
 			new AbortController().signal,
 		);
@@ -216,12 +236,14 @@ describe("signInWithChatgpt", () => {
 					fetchImpl: s.fetchImpl as unknown as typeof fetch,
 					openBrowser: s.openBrowser,
 					saved,
+					ports: [await freePort()],
 				},
 				new AbortController().signal,
 			),
 		).rejects.toMatchObject({
 			code: "nonce_mismatch",
-			message: "Sign-in failed: the reply from ChatGPT did not match. Try again.",
+			message:
+				"Sign-in failed: the reply from ChatGPT did not match. Try again.",
 		});
 	});
 
@@ -240,6 +262,7 @@ describe("signInWithChatgpt", () => {
 				fetchImpl: s.fetchImpl as unknown as typeof fetch,
 				openBrowser: s.openBrowser,
 				saved,
+				ports: [await freePort()],
 			},
 			new AbortController().signal,
 		);
@@ -249,20 +272,94 @@ describe("signInWithChatgpt", () => {
 
 	it("is cancelled by the abort signal and closes the listener", async () => {
 		const ac = new AbortController();
+		const port = await freePort();
 		let redirect = "";
 		const p = signInWithChatgpt(
 			{
 				fetchImpl: vi.fn() as unknown as typeof fetch,
 				openBrowser: (url) => {
-					redirect = new URL(url).searchParams.get("redirect_uri") ?? "";
+					redirect =
+						new URL(url).searchParams.get("redirect_uri") ?? "";
 					ac.abort();
 				},
 				saved,
+				ports: [await freePort()],
 			},
 			ac.signal,
 		);
 		await expect(p).rejects.toBeInstanceOf(ChatgptAuthError);
 		await expect(p).rejects.toThrow("Sign-in was cancelled.");
 		await expect(get(redirect)).rejects.toThrow();
+	});
+
+	it("does not open the browser when already aborted", async () => {
+		const ac = new AbortController();
+		ac.abort();
+		const port = await freePort();
+		const openBrowser = vi.fn();
+		await expect(
+			signInWithChatgpt(
+				{
+					fetchImpl: vi.fn() as unknown as typeof fetch,
+					openBrowser,
+					saved,
+					ports: [port],
+				},
+				ac.signal,
+			),
+		).rejects.toMatchObject({
+			code: "cancelled",
+			message: "Sign-in was cancelled.",
+		});
+		expect(openBrowser).not.toHaveBeenCalled();
+		await expect(
+			get(`http://127.0.0.1:${port}/auth/callback`),
+		).rejects.toThrow();
+	});
+
+	it("rejects a decodable ID token with no nonce", async () => {
+		const s = setup({
+			token: () => ({
+				access_token: "AT",
+				refresh_token: "RT",
+				expires_in: 3600,
+				scope: "chatgpt.tokens.use.direct",
+				id_token: idToken({ email: "a@b.co" }),
+			}),
+		});
+		await expect(
+			signInWithChatgpt(
+				{
+					fetchImpl: s.fetchImpl as unknown as typeof fetch,
+					openBrowser: s.openBrowser,
+					saved,
+					ports: [await freePort()],
+				},
+				new AbortController().signal,
+			),
+		).rejects.toMatchObject({ code: "nonce_mismatch" });
+	});
+
+	it("rejects a non-string scope", async () => {
+		const s = setup({
+			token: (nonce) => ({
+				access_token: "AT",
+				refresh_token: "RT",
+				expires_in: 3600,
+				scope: ["chatgpt.tokens.use.direct"],
+				id_token: idToken({ nonce }),
+			}),
+		});
+		await expect(
+			signInWithChatgpt(
+				{
+					fetchImpl: s.fetchImpl as unknown as typeof fetch,
+					openBrowser: s.openBrowser,
+					saved,
+					ports: [await freePort()],
+				},
+				new AbortController().signal,
+			),
+		).rejects.toMatchObject({ code: "plan_scope_missing" });
 	});
 });

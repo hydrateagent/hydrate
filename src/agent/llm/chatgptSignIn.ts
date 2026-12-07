@@ -17,6 +17,7 @@ export interface SignInDeps {
 	fetchImpl: typeof fetch;
 	openBrowser: (url: string) => void;
 	saved: { clientId: string | null; hostId: string; email?: string };
+	ports?: number[];
 }
 
 function randomToken(): string {
@@ -51,12 +52,15 @@ export async function signInWithChatgpt(
 ): Promise<ChatgptSession> {
 	const { saved } = deps;
 	const loopback = await startLoopback({
-		ports: PORTS,
+		ports: deps.ports ?? PORTS,
 		path: "/auth/callback",
 		timeoutMs: TIMEOUT_MS,
 		signal,
 	});
 	try {
+		if (signal.aborted) {
+			throw new ChatgptAuthError("cancelled", "Sign-in was cancelled.");
+		}
 		const pkce = createPkce();
 		const state = randomToken();
 		const nonce = randomToken();
@@ -84,10 +88,11 @@ export async function signInWithChatgpt(
 			redirectUri: loopback.redirectUri,
 		});
 
-		const scope = (tokens as { scope?: unknown }).scope;
+		const scope = tokens.scope;
 		if (
-			typeof scope === "string" &&
-			!scope.split(/\s+/).includes(PLAN_SCOPE)
+			scope !== undefined &&
+			(typeof scope !== "string" ||
+				!scope.split(/\s+/).includes(PLAN_SCOPE))
 		) {
 			throw new ChatgptAuthError(
 				"plan_scope_missing",
@@ -95,7 +100,7 @@ export async function signInWithChatgpt(
 			);
 		}
 		const claims = decodeIdToken(tokens.id_token);
-		if (claims?.nonce !== undefined && claims.nonce !== nonce) {
+		if (claims && claims.nonce !== nonce) {
 			throw new ChatgptAuthError(
 				"nonce_mismatch",
 				"Sign-in failed: the reply from ChatGPT did not match. Try again.",

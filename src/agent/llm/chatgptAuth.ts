@@ -37,6 +37,7 @@ export interface TokenResponse {
 	expires_in: number;
 	id_token?: string;
 	token_type?: string;
+	scope?: string;
 }
 
 export class ChatgptAuthError extends Error {
