@@ -8,9 +8,11 @@ export interface Loopback {
 	close: () => void;
 }
 
-const PAGE =
-	'<!doctype html><meta charset="utf-8"><title>Hydrate</title>' +
-	"<p>Hydrate is connected. You can close this tab.</p>";
+// Fixed text only: no query values are reflected into the page.
+const page = (text: string) =>
+	`<!doctype html><meta charset="utf-8"><title>Hydrate</title><p>${text}</p>`;
+const PAGE_OK = page("Hydrate is connected. You can close this tab.");
+const PAGE_ERROR = page("Hydrate was not connected. You can close this tab and try again.");
 
 function listenOn(server: http.Server, port: number): Promise<number> {
 	return new Promise((resolve, reject) => {
@@ -55,7 +57,7 @@ export async function startLoopback(opts: {
 			"Cache-Control": "no-store",
 			Connection: "close",
 		});
-		res.end(PAGE);
+		res.end(url.searchParams.has("error") ? PAGE_ERROR : PAGE_OK);
 		finish(() => settle.ok(url));
 	});
 
@@ -94,31 +96,40 @@ export async function startLoopback(opts: {
 		);
 	}
 
-	server.on("error", (err) =>
-		finish(() =>
-			settle.fail(
-				new ChatgptAuthError(
-					"listener_error",
-					`Sign-in failed: ${err.message}.`,
-				),
-			),
-		),
-	);
-
-	timer = window.setTimeout(
-		() =>
+	try {
+		server.on("error", (err) =>
 			finish(() =>
 				settle.fail(
 					new ChatgptAuthError(
-						"timeout",
-						"Sign-in timed out. Try again.",
+						"listener_error",
+						`Sign-in failed: ${err.message}.`,
 					),
 				),
 			),
-		opts.timeoutMs,
-	);
-	if (opts.signal?.aborted) cancel();
-	else opts.signal?.addEventListener("abort", onAbort, { once: true });
+		);
+
+		timer = window.setTimeout(
+			() =>
+				finish(() =>
+					settle.fail(
+						new ChatgptAuthError(
+							"timeout",
+							"Sign-in timed out. Try again.",
+						),
+					),
+				),
+			opts.timeoutMs,
+		);
+		if (opts.signal?.aborted) cancel();
+		else opts.signal?.addEventListener("abort", onAbort, { once: true });
+	} catch (err) {
+		// Never leave the port bound when setup fails.
+		done = true;
+		if (timer !== undefined) window.clearTimeout(timer);
+		opts.signal?.removeEventListener("abort", onAbort);
+		server.close();
+		throw err;
+	}
 
 	return {
 		redirectUri: `http://127.0.0.1:${port}${opts.path}`,

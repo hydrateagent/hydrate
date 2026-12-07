@@ -108,9 +108,25 @@ describe("startLoopback", () => {
 			timeoutMs: 5000,
 		});
 		closers.push(lb.close);
-		const r = await get(`${lb.redirectUri}?error=access_denied`);
+		const r = await get(`${lb.redirectUri}?error=access_denied&error_description=%3Cb%3Eboom%3C%2Fb%3E`);
 		expect(r.status).toBe(200);
+		expect(r.body).toContain("Hydrate was not connected. You can close this tab and try again.");
+		expect(r.body).not.toContain("is connected");
+		expect(r.body).not.toContain("access_denied");
+		expect(r.body).not.toContain("boom");
 		expect((await lb.result).searchParams.get("error")).toBe("access_denied");
+	});
+
+	it("closes the listener when setup fails after the port binds", async () => {
+		const a = await freePort();
+		const w = (globalThis as { window?: unknown }).window;
+		(globalThis as { window?: unknown }).window = {};
+		try {
+			await expect(startLoopback({ ports: [a], path: "/auth/callback", timeoutMs: 5000 })).rejects.toThrow();
+		} finally {
+			(globalThis as { window?: unknown }).window = w;
+		}
+		await expect(get(`http://127.0.0.1:${a}/auth/callback`)).rejects.toThrow();
 	});
 
 	it("only the first callback settles result; server closes after", async () => {
