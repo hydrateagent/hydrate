@@ -31,7 +31,6 @@ import {
 	shouldSkipPath, // Import shouldSkipPath from vectorIndex
 } from "./vectorIndex"; // Updated imports
 
-import { handleSearchProject } from "./toolHandlers"; // <<< ADD IMPORT
 import { normalizeSettings } from "./settingsDefaults";
 
 // MCP imports
@@ -68,7 +67,7 @@ export function getReactViewComponent(
 }
 // --- End React View Registry ---
 
-// Current picker models. Backend ModelName also accepts legacy client IDs.
+// Current picker models. normalizeSettings upgrades saved legacy IDs to these.
 export const ALLOWED_MODELS = [
 	"gpt-6-luna",
 	"gpt-6-sol",
@@ -86,15 +85,12 @@ export type ModelName = (typeof ALLOWED_MODELS)[number]; // Create type from arr
 
 export interface HydratePluginSettings {
 	developmentPath: string;
-	backendUrl: string;
 	registryEntries: RegistryEntry[]; // Existing registry
 	rulesRegistryEntries: RuleEntry[]; // <<< ADDED rules registry
 	chatHistories: ChatHistory[]; // Chat history storage
 	selectedModel: ModelName; // Add setting for selected LLM
-	apiKey: string; // <<< ADDED default empty API Key (deprecated, kept for compatibility)
 
-	// --- BYOK Subscription Settings ---
-	licenseKey: string; // License key for paid subscriptions
+	// --- Provider API keys ---
 	openaiApiKey: string; // User's OpenAI API key
 	anthropicApiKey: string; // User's Anthropic API key
 	googleApiKey: string; // User's Google API key
@@ -131,20 +127,6 @@ interface MCPConfig {
 	servers: MCPServerConfig[];
 }
 
-// Define a type for the prepared tool calls received from the agent
-interface AgentPreparedToolCall {
-	id: string;
-	tool: string;
-	params: Record<string, unknown>; // Parameters for the tool
-	// action: string; // Might also include 'action' field like 'tool_call'
-}
-
-// Define a type for the results to send back to the agent
-interface ToolExecutionResult {
-	id: string; // The ID of the original tool call
-	result: string; // The result of the tool execution (stringified if complex)
-}
-
 export default class HydratePlugin extends Plugin {
 	settings: HydratePluginSettings;
 	isSwitchingToMarkdown: boolean = false;
@@ -153,31 +135,6 @@ export default class HydratePlugin extends Plugin {
 	mcpManager: MCPServerManager | null = null; // MCP Server Manager
 	viewLoader: ViewLoader | null = null; // Custom view loader
 	conversationStore: ConversationStore; // Agent conversations, one JSON file each
-
-	/**
-	 * Check if user has a pro license (any valid license key)
-	 * Image support and other premium features require this
-	 */
-	hasProLicense(): boolean {
-		return (
-			!!this.settings.licenseKey &&
-			this.settings.licenseKey.trim().length > 0
-		);
-	}
-
-	/**
-	 * Check if user has a max license
-	 * Custom view creation requires this
-	 * Note: Backend validates the actual tier - this is a frontend gate
-	 */
-	hasMaxLicense(): boolean {
-		// For now, any license key grants Max access
-		// Backend will validate the actual tier
-		return (
-			!!this.settings.licenseKey &&
-			this.settings.licenseKey.trim().length > 0
-		);
-	}
 
 	async onload() {
 		await this.loadSettings();
@@ -568,23 +525,6 @@ export default class HydratePlugin extends Plugin {
 			}),
 		);
 		// --- End Add Selection Command ---
-
-		/**
-		 * Conceptual function to process tool calls from the agent.
-		 * You would call this function when your plugin receives a response from the agent
-		 * that includes tool_calls_prepared.
-		 *
-		 * @param preparedCalls An array of tool calls from the agent.
-		 * @returns A promise that resolves to an array of tool execution results.
-		 */
-		this.addCommand({
-			id: "process-agent-tool-calls",
-			name: "Process agent tool calls",
-			callback: async () => {
-				const toolCalls = await this.processAgentToolCalls([]);
-				new Notice(`Processed ${toolCalls.length} tool calls.`);
-			},
-		});
 	}
 
 	// --- Activate/Deactivate View ---
@@ -986,24 +926,6 @@ export default class HydratePlugin extends Plugin {
 			: "gpt-6-luna";
 	}
 
-	// NOTE: __HYDRATE_DEV__ must be set by the bundler at build time (true for dev, false for prod)
-	getBackendUrl(): string {
-		// In development builds, use localhost unless explicitly overridden
-		if (
-			typeof __HYDRATE_DEV__ !== "undefined" &&
-			(__HYDRATE_DEV__ === true || __HYDRATE_DEV__ === "true")
-		) {
-			// In dev mode, allow custom URL or default to localhost
-			return this.settings.backendUrl || "http://localhost:8000";
-		}
-		// In production builds, ALWAYS use production URL (ignore settings)
-		return "https://api.hydrateagent.com";
-	}
-
-	private isDevelopmentMode(): boolean {
-		// Only use the build-time NODE_ENV
-		return process.env.NODE_ENV === "development";
-	}
 	// --- End Helper function --- // <<< ADDED
 
 	// --- Helper functions for Chat History Management ---
@@ -1161,69 +1083,6 @@ export default class HydratePlugin extends Plugin {
 		}
 	}
 
-	/**
-	 * Conceptual function to process tool calls from the agent.
-	 * You would call this function when your plugin receives a response from the agent
-	 * that includes tool_calls_prepared.
-	 *
-	 * @param preparedCalls An array of tool calls from the agent.
-	 * @returns A promise that resolves to an array of tool execution results.
-	 */
-	async processAgentToolCalls(
-		preparedCalls: AgentPreparedToolCall[],
-	): Promise<ToolExecutionResult[]> {
-		const toolResults: ToolExecutionResult[] = [];
-
-		if (!preparedCalls || preparedCalls.length === 0) {
-			return toolResults;
-		}
-
-		for (const call of preparedCalls) {
-			if (call.tool === "search_project") {
-				// Ensure params structure matches what handleSearchProject expects for its 'call' argument
-				const searchCall = {
-					id: call.id,
-					tool: call.tool,
-					params: call.params, // handleSearchProject will cast this to SearchProjectParams
-				};
-				const searchResult = await handleSearchProject(
-					searchCall,
-					this.app,
-					this.settings,
-				);
-				toolResults.push(searchResult);
-			}
-			// --- Add other tool handlers here as else if (call.tool === "anotherTool") ---
-			// Example for readFile (conceptual, actual implementation would be similar)
-			// else if (call.tool === "readFile") {
-			//     const path = call.params.path as string;
-			//     try {
-			//         const content = await this.app.vault.adapter.read(path);
-			//         toolResults.push({ id: call.id, result: content });
-			//     } catch (error) {
-			//         devLog.error(`Error reading file ${path}:`, error);
-			//         toolResults.push({ id: call.id, result: `Error reading file: ${error.message}` });
-			//     }
-			// }
-			else {
-				devLog.warn(
-					`[Hydrate Plugin] Unknown tool call received: ${call.tool}`,
-				);
-				toolResults.push({
-					id: call.id,
-					result: `Error: unknown tool '${call.tool}' requested by agent.`,
-				});
-			}
-		}
-
-		devLog.debug(
-			"[Hydrate Plugin] Sending tool results back to agent:",
-			toolResults,
-		);
-		// Here, you would typically send these toolResults back to your FastAPI /tool_result endpoint.
-		// For example, via another fetch/requestUrl call if this is not already part of that flow.
-		return toolResults;
-	}
 }
 
 // --- REMOVED RegistryEditModal class definition (moved to src/settings/RegistryEditModal.ts) ---

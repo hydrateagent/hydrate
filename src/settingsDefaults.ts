@@ -50,15 +50,12 @@ export const DEFAULT_CONVERSATION_RULE: RuleEntry = {
 
 export const DEFAULT_SETTINGS: HydratePluginSettings = {
 	developmentPath: "", // <<< ADDED default empty developmentPath set dynamically
-	backendUrl: "", // Empty default - getBackendUrl() handles dev vs prod
 	registryEntries: [], // Existing initialization
 	rulesRegistryEntries: [], // <<< Initialized as empty
 	chatHistories: [], // Initialize chat histories as empty
 	selectedModel: "gpt-6-luna", // Set default model
-	apiKey: "", // <<< ADDED default empty API Key (deprecated, kept for compatibility)
 
-	// --- BYOK Subscription Settings ---
-	licenseKey: "", // Default to empty (free tier)
+	// --- Provider API keys ---
 	openaiApiKey: "", // Default to empty
 	anthropicApiKey: "", // Default to empty
 	googleApiKey: "", // Default to empty
@@ -111,6 +108,12 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 		defaultsBase,
 		(raw ?? {}) as Partial<HydratePluginSettings>,
 	);
+
+	// Drop settings for the retired Hydrate backend and licensing.
+	const legacy = settings as unknown as Record<string, unknown>;
+	delete legacy.backendUrl;
+	delete legacy.apiKey;
+	delete legacy.licenseKey;
 
 	// Upgrade saved selections while retaining provider and workload tier.
 	const modelUpgrades: Record<string, HydratePluginSettings["selectedModel"]> = {

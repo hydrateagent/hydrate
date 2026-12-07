@@ -456,17 +456,6 @@ export async function handleCreateView(
 
 	// If missing view name OR content is minimal, generate scaffold
 	if (!viewName || contentNeedsScaffolding) {
-		// Check Max subscription before scaffolding
-		if (!view.plugin.hasMaxLicense()) {
-			addMessageToChat(
-				view,
-				"system",
-				"Custom view creation is a Hydrate Max feature. Visit hydrateagent.com to upgrade.",
-				true
-			);
-			return true;
-		}
-
 		// Show user message first
 		addMessageToChat(view, "user", message);
 
@@ -535,17 +524,6 @@ export async function handleCreateView(
 			view,
 			"system",
 			"Cannot overwrite the built-in 'issue-board' view. Please choose a different name.",
-			true
-		);
-		return true;
-	}
-
-	// Check Max subscription (skip if already checked during scaffolding)
-	if (!didScaffold && !view.plugin.hasMaxLicense()) {
-		addMessageToChat(
-			view,
-			"system",
-			"Custom view creation is a Hydrate Max feature. Visit hydrateagent.com to upgrade.",
 			true
 		);
 		return true;
@@ -701,17 +679,6 @@ export async function handleEditViewCommand(
 		return true;
 	}
 
-	// Check Max subscription
-	if (!view.plugin.hasMaxLicense()) {
-		addMessageToChat(
-			view,
-			"system",
-			"Custom view editing is a Hydrate Max feature. Visit hydrateagent.com to upgrade.",
-			true
-		);
-		return true;
-	}
-
 	// Show user message
 	addMessageToChat(view, "user", message);
 
@@ -727,8 +694,6 @@ async function handleViewEdit(
 	message: string,
 	viewName: string
 ): Promise<boolean> {
-	// TODO: Check Max subscription
-
 	const viewLoader = view.plugin.viewLoader;
 	if (!viewLoader) {
 		addMessageToChat(view, "system", "View loader not available.", true);

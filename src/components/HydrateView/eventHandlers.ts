@@ -70,15 +70,8 @@ export const handleClear = (view: HydrateView): void => {
 
 /**
  * Handles image files dropped into the input area.
- * Requires pro license.
  */
 async function handleImageDrop(view: HydrateView, files: File[]): Promise<void> {
-	// Check for pro license
-	if (!view.plugin.hasProLicense()) {
-		new Notice("Image support requires a Hydrate Pro license. Visit hydrateagent.com to upgrade.");
-		return;
-	}
-
 	const { attachments, errors } = await processImageFiles(files);
 
 	// Show errors if any
@@ -98,19 +91,12 @@ async function handleImageDrop(view: HydrateView, files: File[]): Promise<void> 
 
 /**
  * Handles paste events to capture images from clipboard.
- * Requires pro license for image pasting.
  */
 export const handlePaste = async (view: HydrateView, event: ClipboardEvent): Promise<void> => {
 	if (!event.clipboardData) return;
 
 	const imageFiles = extractImagesFromDataTransfer(event.clipboardData);
 	if (imageFiles.length === 0) return;
-
-	// Check for pro license
-	if (!view.plugin.hasProLicense()) {
-		new Notice("Image support requires a Hydrate Pro license. Visit hydrateagent.com to upgrade.");
-		return;
-	}
 
 	// Prevent default paste behavior for images
 	event.preventDefault();
@@ -320,7 +306,7 @@ export const removeFilePill = (view: HydrateView, filePath: string): void => {
 };
 
 /**
- * Sends the current input and attached files to the backend.
+ * Sends the current input and attached files to the agent.
  */
 export const handleSend = async (view: HydrateView): Promise<void> => {
 	if (view.isLoading) return;
@@ -591,7 +577,7 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 			await view.plugin.saveSettings();
 		}
 		// Cold-start: with memories enabled but none saved yet, send a
-		// placeholder instead of omitting the field — the backend's
+		// placeholder instead of omitting the field — the agent prompt's
 		// ## Memories section (and with it the SAVE guidance that
 		// bootstraps proactive capture) only rides when the field is
 		// non-empty. Without this, the model is never told to save

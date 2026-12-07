@@ -1551,7 +1551,7 @@ export class HydrateView extends ItemView {
 		const selectedModel = this.plugin.getSelectedModel();
 		const frontmatter = [
 			"---",
-			`model: "${selectedModel} (via Hydrate)"`,
+			`model: "${selectedModel}"`,
 			`timestamp: ${new Date().toISOString()}`,
 			`conversation_id: ${this.conversationId || "unknown"}`,
 			`attached_files: ${this.attachedFiles.length}`,

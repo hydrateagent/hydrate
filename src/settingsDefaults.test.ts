@@ -33,6 +33,19 @@ describe("normalizeSettings", () => {
 		});
 	});
 
+	it("drops removed backend and license settings from loaded data", () => {
+		const result = normalizeSettings({
+			backendUrl: "x",
+			apiKey: "y",
+			licenseKey: "z",
+			openaiApiKey: "k",
+		});
+		expect(result).not.toHaveProperty("backendUrl");
+		expect(result).not.toHaveProperty("apiKey");
+		expect(result).not.toHaveProperty("licenseKey");
+		expect(result.openaiApiKey).toBe("k");
+	});
+
 	it("migrates pre-0.1.39 installs missing enableVaultInstructions to true", () => {
 		const raw = { selectedModel: "claude-sonnet-4-6" };
 		const result = normalizeSettings(raw);
