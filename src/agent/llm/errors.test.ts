@@ -119,7 +119,7 @@ describe("ChatGPT plan errors", () => {
 		const r = classifyProviderError(net);
 		expect(r.type).toBe("unknown");
 		expect(r.userMessage).toBe("Could not reach ChatGPT to renew sign-in. Try again.");
-		const wrapped = classifyProviderError(new Error("outer", { cause: net }));
+		const wrapped = classifyProviderError(Object.assign(new Error("outer"), { cause: net }));
 		expect(wrapped.userMessage).toBe("Could not reach ChatGPT to renew sign-in. Try again.");
 	});
 	it("maps unavailable (503)", () => {
