@@ -56,6 +56,47 @@ export function stripForeignReasoning(messages: ModelMessage[], provider: Provid
 	return out;
 }
 
+function withoutOpenaiKey(p: Part): Part {
+	const out: Part = { ...p };
+	for (const field of ["providerOptions", "providerMetadata"] as const) {
+		const v = p[field] as Record<string, unknown> | undefined;
+		if (!v || !("openai" in v)) continue;
+		const { openai: _drop, ...rest } = v;
+		if (Object.keys(rest).length > 0) out[field] = rest;
+		else delete out[field];
+	}
+	return out;
+}
+
+const hasOpenaiKey = (p: Part): boolean =>
+	"openai" in ((p.providerOptions ?? {}) as object) || "openai" in ((p.providerMetadata ?? {}) as object);
+
+/**
+ * For a change of OpenAI account (API key ↔ ChatGPT plan): drops OpenAI
+ * reasoning parts (item ids and encrypted content belong to the other
+ * account) and removes OpenAI provider data from the other assistant parts.
+ * Other providers' data is kept. Assistant messages left empty are removed.
+ */
+export function stripOpenaiState(messages: ModelMessage[]): ModelMessage[] {
+	const out: ModelMessage[] = [];
+	for (const m of messages) {
+		if (m.role !== "assistant" || !Array.isArray(m.content)) {
+			out.push(m);
+			continue;
+		}
+		const parts = m.content as Part[];
+		if (!parts.some(hasOpenaiKey)) {
+			out.push(m);
+			continue;
+		}
+		const kept = parts
+			.filter((p) => !(p.type === "reasoning" && hasOpenaiKey(p)))
+			.map((p) => (hasOpenaiKey(p) ? withoutOpenaiKey(p) : p));
+		if (kept.length > 0) out.push({ ...m, content: kept } as ModelMessage);
+	}
+	return out;
+}
+
 function abortError(): Error {
 	const e = new Error("The operation was aborted");
 	e.name = "AbortError";

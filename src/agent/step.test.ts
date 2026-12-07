@@ -5,7 +5,7 @@ import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { CONTRACT } from "./contract";
 import { providerOptionsFor } from "./llm/providers";
 import { isAbortError } from "./llm/errors";
-import { runStep, stripForeignReasoning } from "./step";
+import { runStep, stripForeignReasoning, stripOpenaiState } from "./step";
 
 type Chunk = Record<string, unknown>;
 const usage = (o: { total?: number; cr?: number; cw?: number; out?: number } = {}) => ({
@@ -283,5 +283,31 @@ describe("stripForeignReasoning", () => {
 		);
 		expect(out).toHaveLength(2);
 		expect((out[1].content as unknown[]).length).toBe(1);
+	});
+});
+
+describe("stripOpenaiState", () => {
+	const asst = (content: unknown[]): ModelMessage => ({ role: "assistant", content } as ModelMessage);
+	it("drops OpenAI reasoning and OpenAI ids from other parts; keeps other providers' data", () => {
+		const msgs: ModelMessage[] = [
+			{ role: "user", content: "u" },
+			asst([
+				{ type: "reasoning", text: "O", providerOptions: { openai: { itemId: "rs_1", reasoningEncryptedContent: "enc" } } },
+				{ type: "reasoning", text: "M", providerMetadata: { openai: { itemId: "rs_2" } } },
+				{ type: "reasoning", text: "A", providerOptions: { anthropic: { signature: "s" } } },
+				{ type: "text", text: "t", providerOptions: { openai: { itemId: "msg_1" }, google: { x: 1 } } },
+				{ type: "tool-call", toolCallId: "c", toolName: "n", input: {}, providerOptions: { openai: { itemId: "fc_1" } } },
+			]),
+			asst([{ type: "reasoning", text: "only", providerOptions: { openai: { itemId: "rs_3" } } }]),
+		];
+		const out = stripOpenaiState(msgs);
+		expect(out).toHaveLength(2);
+		expect(out[1].content).toEqual([
+			{ type: "reasoning", text: "A", providerOptions: { anthropic: { signature: "s" } } },
+			{ type: "text", text: "t", providerOptions: { google: { x: 1 } } },
+			{ type: "tool-call", toolCallId: "c", toolName: "n", input: {} },
+		]);
+		expect(JSON.stringify(out)).not.toContain("openai");
+		expect(msgs[1].content).toHaveLength(5);
 	});
 });
