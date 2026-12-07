@@ -36,6 +36,13 @@ describe("normalizeSettings", () => {
 		});
 	});
 
+	it("adds an empty providerModels and keeps a saved catalog", () => {
+		expect(normalizeSettings(null).providerModels).toEqual({});
+		const saved = { anthropic: { fetchedAt: 5, models: [{ id: "claude-opus-6", displayName: "Opus 6" }] } };
+		expect(normalizeSettings({ providerModels: saved }).providerModels).toEqual(saved);
+		expect(normalizeSettings({ providerModels: "bad" }).providerModels).toEqual({});
+	});
+
 	it("drops removed backend and license settings from loaded data", () => {
 		const result = normalizeSettings({
 			backendUrl: "x",

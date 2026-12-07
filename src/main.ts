@@ -34,8 +34,11 @@ import {
 import { needsInitialSave, normalizeSettings } from "./settingsDefaults";
 import { validSelectedModel, type OpenaiSource } from "./models";
 import { providerKeys } from "./providerKeys";
+import { refreshProviderLists, type CatalogProvider, type ProviderModels } from "./modelCatalog";
 import { TokenKeeper, type ChatgptSession } from "./agent/llm/chatgptAuth";
-import { createNodeFetch } from "./agent/llm/nodeFetch";
+import { createNodeFetch, nodeFetch } from "./agent/llm/nodeFetch";
+import { fetchModelList } from "./agent/llm/modelLists";
+import { PROVIDER_LABEL } from "./agent/llm/keys";
 import type { PlanModel } from "./agent/llm/planModels";
 import type { ApiKeys } from "./agent/llm/providers";
 
@@ -134,6 +137,9 @@ export interface HydratePluginSettings {
 	customApiKey: string; // Sent only to customBaseUrl, and only when non-empty
 	customContextWindow: number;
 	customSupportsImages: boolean;
+
+	// Model lists read from each provider with the user's key, newest first.
+	providerModels: ProviderModels;
 }
 
 export const REACT_HOST_VIEW_TYPE = "hydrate-react-host"; // Define type for React host
@@ -164,6 +170,8 @@ export default class HydratePlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
+		// Model lists refresh in the background; startup and the view do not wait.
+		void this.refreshModelLists({ force: false });
 		// Set developmentPath dynamically based on the actual config directory
 		this.settings.developmentPath = this.manifest.dir || "";
 		this.conversationStore = new ConversationStore(
@@ -889,6 +897,28 @@ export default class HydratePlugin extends Plugin {
 		this.settings = normalizeSettings(raw);
 		// Save a newly made host id now, so it is the same on the next launch.
 		if (needsInitialSave(raw)) await this.saveSettings();
+	}
+
+	/**
+	 * Reads each keyed provider's model list and saves it. A failed provider
+	 * keeps its old list and shows one Notice (never the key). `force: false`
+	 * skips lists fetched within the last 24 h.
+	 */
+	async refreshModelLists(opts: { force: boolean; only?: CatalogProvider }): Promise<void> {
+		const { changed, failures } = await refreshProviderLists({
+			settings: this.settings,
+			force: opts.force,
+			only: opts.only,
+			now: Date.now(),
+			fetchList: (provider, apiKey) => fetchModelList(provider, apiKey, nodeFetch),
+		});
+		if (changed) {
+			await this.saveSettings();
+			this.settingTab?.refreshModelDropdown();
+		}
+		for (const f of failures) {
+			new Notice(`Could not refresh ${PROVIDER_LABEL[f.provider]} models: ${f.message}`);
+		}
 	}
 
 	async saveSettings() {

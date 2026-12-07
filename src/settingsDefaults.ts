@@ -92,6 +92,8 @@ export const DEFAULT_SETTINGS: HydratePluginSettings = {
 	customApiKey: "",
 	customContextWindow: 32768,
 	customSupportsImages: false,
+
+	providerModels: {},
 };
 
 function hasHostId(data: unknown): boolean {
@@ -132,6 +134,7 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 		memoryLastUsed: { ...DEFAULT_SETTINGS.memoryLastUsed },
 		modelTokenLimits: { ...DEFAULT_SETTINGS.modelTokenLimits },
 		chatgptPlanModels: [...DEFAULT_SETTINGS.chatgptPlanModels],
+		providerModels: {},
 	};
 
 	const settings: HydratePluginSettings = Object.assign(
@@ -157,6 +160,8 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 		settings.openaiSource = "apiKey";
 	}
 	if (!Array.isArray(settings.chatgptPlanModels)) settings.chatgptPlanModels = [];
+	const catalog: unknown = settings.providerModels;
+	if (typeof catalog !== "object" || catalog === null || Array.isArray(catalog)) settings.providerModels = {};
 	if (!hasHostId(settings)) settings.chatgptHostId = newHostId();
 	if (typeof settings.chatgptLastEmail !== "string") settings.chatgptLastEmail = "";
 

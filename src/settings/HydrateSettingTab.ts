@@ -119,7 +119,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 	// Rebuilds the Default model entries (OpenAI entries follow the OpenAI
 	// source; the custom model follows the custom provider fields) and
 	// selects the saved model, or the fallback when it is not offered.
-	private refreshModelDropdown(): void {
+	refreshModelDropdown(): void {
 		const dropdown = this.modelDropdown;
 		if (!dropdown) return;
 		dropdown.selectEl.empty();
@@ -179,6 +179,13 @@ export class HydrateSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				});
 			text.inputEl.type = "password";
+			// Read the provider's models once the user leaves the field, not per keystroke.
+			if (opts.provider !== "custom") {
+				const provider = opts.provider;
+				text.inputEl.addEventListener("change", () => {
+					void this.plugin.refreshModelLists({ force: true, only: provider });
+				});
+			}
 			// Add flat eye icon button
 			const eyeBtn = createEl("button");
 			eyeBtn.type = "button";
@@ -538,6 +545,17 @@ export class HydrateSettingTab extends PluginSettingTab {
 						this.display();
 					});
 			});
+
+		new Setting(containerEl)
+			.setName("Refresh models")
+			.setDesc("Read the model lists from the providers whose keys are set.")
+			.addButton((button) =>
+				button.setButtonText("Refresh models").onClick(async () => {
+					button.setDisabled(true);
+					await this.plugin.refreshModelLists({ force: true });
+					this.display();
+				}),
+			);
 
 		this.modelKeyWarningEl = containerEl.createEl("p", {
 			cls: "setting-item-description mod-warning",

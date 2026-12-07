@@ -4,6 +4,8 @@
 import { PROVIDER_LABEL } from "./agent/llm/keys";
 import type { PlanModel } from "./agent/llm/planModels";
 import { customModelId, isCustomModel, normalizeBaseUrl, providerOf } from "./agent/llm/providers";
+import type { CatalogModel } from "./agent/llm/modelLists";
+import { CATALOG_PROVIDERS, type CatalogProvider, type ProviderModels } from "./modelCatalog";
 import { getModelDefaults, type TokenLimitOverrides, type TokenLimits } from "./modelLimits";
 
 // Current picker models. normalizeSettings upgrades saved legacy IDs to these.
@@ -38,6 +40,7 @@ export interface ModelSettings {
 	customModel?: string;
 	customContextWindow?: number;
 	customSupportsImages?: boolean;
+	providerModels?: ProviderModels;
 }
 
 export interface ModelOption {
@@ -56,29 +59,49 @@ function completeCustomModel(s: ModelSettings): string | null {
 	return s.customProviderEnabled && normalizeBaseUrl(s.customBaseUrl ?? "") && model ? model : null;
 }
 
+/** A provider's saved model list when it has models; an empty list counts as none. */
+function catalogOf(s: ModelSettings, provider: CatalogProvider): CatalogModel[] | null {
+	if (provider === "openai" && s.openaiSource === "chatgptPlan") return null;
+	const models = s.providerModels?.[provider]?.models ?? [];
+	return models.length > 0 ? models : null;
+}
+
+function catalogModel(s: ModelSettings, id: string): CatalogModel | undefined {
+	for (const provider of CATALOG_PROVIDERS) {
+		const found = catalogOf(s, provider)?.find((m) => m.id === id);
+		if (found) return found;
+	}
+	return undefined;
+}
+
 /**
- * Picker entries. With the ChatGPT plan, OpenAI entries are the plan's
- * models (gpt- slugs only, labelled by display name); until the plan list
- * loads, the built-in gpt ids. Anthropic and Google entries do not change.
- * A complete custom provider adds its model last.
+ * Picker entries. Each provider offers its saved model list when it has
+ * models, else the built-in ids. With the ChatGPT plan, OpenAI entries are
+ * the plan's models (gpt- slugs only, labelled by display name); until the
+ * plan list loads, the built-in gpt ids. A complete custom provider adds its
+ * model last.
  */
 export function modelOptions(s: ModelSettings): ModelOption[] {
 	const builtIn = (id: string): ModelOption => ({
 		id,
 		label: `${id} (${PROVIDER_LABEL[providerOf(id)]})`,
 	});
-	const others = ALLOWED_MODELS.filter((id) => !isOpenai(id)).map(builtIn);
+	const forProvider = (provider: CatalogProvider, builtInFilter: (id: string) => boolean): ModelOption[] =>
+		catalogOf(s, provider)?.map((m) => ({ id: m.id, label: `${m.displayName} (${PROVIDER_LABEL[provider]})` })) ??
+		ALLOWED_MODELS.filter(builtInFilter).map(builtIn);
 	const openai =
 		s.openaiSource === "chatgptPlan" && !planListEmpty(s)
 			? s.chatgptPlanModels
 					.filter((m) => isOpenai(m.slug))
 					.map((m) => ({ id: m.slug, label: m.displayName }))
-			: ALLOWED_MODELS.filter(isOpenai).map(builtIn);
+			: forProvider("openai", isOpenai);
+	const anthropic = forProvider("anthropic", (id) => id.startsWith("claude-"));
+	const google = forProvider("google", (id) => id.startsWith("gemini-"));
 	const customModel = completeCustomModel(s);
 	const custom = customModel
 		? [{ id: customModelId(customModel), label: `${customModel} (${PROVIDER_LABEL.custom})` }]
 		: [];
-	return [...openai, ...others, ...custom];
+	return [...openai, ...anthropic, ...google, ...custom];
 }
 
 export function isAllowedModel(s: ModelSettings, id: string): boolean {
@@ -110,21 +133,32 @@ function customDefaults(s: ModelSettings): TokenLimits {
 	return { input, output: Math.min(8192, Math.floor(input / 4)) };
 }
 
-/** The user's overrides; the plan model's or custom model's defaults fill any limit the user left unset. */
+/** The catalog's sizes for a model, when its list carries them. */
+function catalogLimits(s: ModelSettings, id: string): TokenLimitOverrides | undefined {
+	const m = catalogModel(s, id);
+	if (m?.contextWindow === undefined && m?.maxOutput === undefined) return undefined;
+	return {
+		...(m.contextWindow !== undefined ? { input: m.contextWindow } : {}),
+		...(m.maxOutput !== undefined ? { output: m.maxOutput } : {}),
+	};
+}
+
+/** The user's overrides; the plan model's, catalog model's or custom model's sizes fill any limit the user left unset. */
 export function limitOverridesFor(s: ModelSettings, id: string): TokenLimitOverrides | undefined {
 	const user = s.modelTokenLimits[id];
 	if (isCustomModel(id)) return { ...customDefaults(s), ...user };
 	const window = planWindow(s, id);
-	if (window === undefined || user?.input !== undefined) return user;
-	return { ...user, input: window };
+	const sized = window === undefined ? catalogLimits(s, id) : { input: window };
+	return sized ? { ...sized, ...user } : user;
 }
 
-/** Defaults shown in the settings tab: the plan model's or custom model's own window replaces the input default. */
+/** Defaults shown in the settings tab: the plan, catalog or custom model's own sizes replace the built-in ones. */
 export function modelDefaultsFor(s: ModelSettings, id: string): TokenLimits {
 	if (isCustomModel(id)) return customDefaults(s);
 	const defaults = getModelDefaults(id);
 	const window = planWindow(s, id);
-	return window === undefined ? defaults : { ...defaults, input: window };
+	const sized = window === undefined ? catalogLimits(s, id) : { input: window };
+	return { ...defaults, ...sized };
 }
 
 export const CUSTOM_IMAGE_REFUSAL =

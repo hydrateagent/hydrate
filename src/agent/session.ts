@@ -10,7 +10,7 @@ import { truncateHead } from "./context/truncateHead";
 import { CONTRACT } from "./contract";
 import { resolveContextLimits } from "./limits";
 import { classifyProviderError, isAbortError } from "./llm/errors";
-import { ConfigError, getModel as defaultGetModel, isCustomModel, pickSummarizer, providerOf, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
+import { availableModels, ConfigError, getModel as defaultGetModel, isCustomModel, pickSummarizer, providerOf, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
 import { streamToText } from "./oneShot";
 import { buildSystemPrompt } from "./prompts";
 import { runStep, stripOpenaiState, type StepResult } from "./step";
@@ -181,7 +181,7 @@ export class AgentSession {
 		};
 
 		const summarize = async (prompt: string, transcript: string, sig: AbortSignal): Promise<string> => {
-			const id = pickSummarizer(modelId, usesPlan(modelId, keys) ? (keys.openaiPlanModels ?? []) : undefined);
+			const id = pickSummarizer(modelId, availableModels(modelId, keys));
 			const r = streamText({
 				model: getModel(id, keys),
 				system: prompt,

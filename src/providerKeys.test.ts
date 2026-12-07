@@ -37,6 +37,22 @@ describe("providerKeys", () => {
 		expect(providerKeys({ ...keys, openaiSource: "apiKey", chatgptPlanModels: plan }, keeper).openaiPlanModels).toBeUndefined();
 	});
 
+	it("passes saved catalog ids per provider, the OpenAI list only with the API key source", () => {
+		const { keeper } = signedOutKeeper();
+		const providerModels = {
+			openai: { fetchedAt: 1, models: [{ id: "gpt-7", displayName: "gpt-7" }] },
+			anthropic: { fetchedAt: 1, models: [{ id: "claude-opus-6", displayName: "Opus 6" }] },
+			google: { fetchedAt: 1, models: [] },
+		};
+		expect(providerKeys({ ...keys, openaiSource: "apiKey", providerModels }, keeper).catalogModels).toEqual({
+			openai: ["gpt-7"],
+			anthropic: ["claude-opus-6"],
+		});
+		expect(providerKeys({ ...keys, openaiSource: "chatgptPlan", providerModels }, keeper).catalogModels).toEqual({
+			anthropic: ["claude-opus-6"],
+		});
+	});
+
 	it("getModel never uses keys.openai when the plan keeper is set", async () => {
 		const { keeper, fetchImpl } = signedOutKeeper();
 		const k = { ...providerKeys({ ...keys, openaiSource: "chatgptPlan" }, keeper), openai: "sk-should-not-be-used" };

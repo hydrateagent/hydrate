@@ -77,8 +77,15 @@ describe("pickSummarizer", () => {
 		expect(pickSummarizer("gpt-6.2-sol", ["gpt-6.2-sol"])).toBe("gpt-6.2-sol");
 		expect(pickSummarizer("gpt-6.2-sol", [])).toBe("gpt-6.2-sol");
 	});
-	it("ignores the plan list for other providers", () => {
-		expect(pickSummarizer("claude-opus-5-5", [])).toBe("claude-haiku-4-5");
+	it("uses a provider's catalog ids the same way", () => {
+		expect(pickSummarizer("claude-opus-6", ["claude-opus-6"])).toBe("claude-opus-6");
+		expect(pickSummarizer("claude-opus-6", ["claude-opus-6", "claude-haiku-4-5"])).toBe("claude-haiku-4-5");
+		expect(pickSummarizer("gemini-9", ["gemini-9"])).toBe("gemini-9");
+		expect(pickSummarizer("gemini-9", ["gemini-9", "gemini-3.5-flash-lite"])).toBe("gemini-3.5-flash-lite");
+	});
+	it("keeps a custom model on itself", () => {
+		expect(pickSummarizer("custom:m")).toBe("custom:m");
+		expect(pickSummarizer("custom:m", ["custom:m"])).toBe("custom:m");
 	});
 });
 
