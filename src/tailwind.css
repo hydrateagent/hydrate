@@ -8,12 +8,6 @@
 	align-items: baseline;
 	gap: 8px;
 }
-.hydrate-plan-indicator {
-	font-size: 0.75em;
-	color: var(--text-muted);
-	padding: 2px 0 2px 8px;
-	margin-right: auto;
-}
 .hydrate-context-meter {
 	font-size: 0.75em;
 	color: var(--text-muted);

@@ -52,8 +52,6 @@ import { AgentSession, type SessionDeps } from "../../agent/session";
 import { isAbortError } from "../../agent/llm/errors";
 import { limitOverridesFor } from "../../models";
 
-const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
-
 export const HYDRATE_VIEW_TYPE = "hydrate-view";
 
 // Interface for HydrateView state
@@ -76,7 +74,6 @@ export class HydrateView extends ItemView {
 	wasInitiallyAttached: boolean = false;
 	loadingIndicator: HTMLDivElement;
 	contextMeterEl: HTMLElement;
-	planIndicatorEl: HTMLElement;
 
 	// --- Slash Command State (Made public for utils & handlers) ---
 	suggestions: RegistryEntry[] = [];
@@ -344,24 +341,10 @@ export class HydrateView extends ItemView {
 		});
 		exportChatButton.createSpan({ text: "↓" });
 
-		// Status row: ChatGPT plan indicator and the context meter
+		// Status row: the context meter
 		const statusRow = inputSection.createDiv({
 			cls: "hydrate-status-row",
 		});
-		this.planIndicatorEl = statusRow.createDiv({
-			cls: "hydrate-plan-indicator",
-		});
-		this.planIndicatorEl.createSpan({ text: "Using ChatGPT plan · " });
-		const usageLink = this.planIndicatorEl.createEl("a", {
-			text: "Manage usage",
-			href: CHATGPT_USAGE_URL,
-			attr: { target: "_blank", rel: "noopener" },
-		});
-		usageLink.addEventListener("click", (e) => {
-			e.preventDefault();
-			window.open(CHATGPT_USAGE_URL);
-		});
-		this.updatePlanIndicator();
 
 		// Create context meter (hidden until first context_status arrives)
 		this.contextMeterEl = statusRow.createDiv({
@@ -516,7 +499,6 @@ export class HydrateView extends ItemView {
 		this.abortController?.abort();
 		const controller = new AbortController();
 		this.abortController = controller;
-		this.updatePlanIndicator();
 		setLoadingState(this, true, "Agent is thinking");
 
 		const legacyTurns = legacyTurnsBefore(this.currentChatTurns);
@@ -600,8 +582,6 @@ export class HydrateView extends ItemView {
 				this.abortController = null;
 				setLoadingState(this, false);
 			}
-			// A plan_reauth failure clears the session: hide the indicator.
-			this.updatePlanIndicator();
 			settle();
 		}
 	}
@@ -1103,19 +1083,6 @@ export class HydrateView extends ItemView {
 
 		// Restore the UI
 		this.restoreChatUI();
-	}
-
-	/**
-	 * Shows "Using ChatGPT plan" when the selected model is OpenAI, the plan
-	 * is the OpenAI source and the user is signed in.
-	 */
-	public updatePlanIndicator(): void {
-		if (!this.planIndicatorEl) return;
-		const on =
-			this.plugin.usesChatgptPlan() &&
-			this.plugin.settings.chatgptSession !== null &&
-			this.plugin.getSelectedModel().startsWith("gpt-");
-		this.planIndicatorEl.toggle(on);
 	}
 
 	/**
