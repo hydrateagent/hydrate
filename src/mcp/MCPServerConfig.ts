@@ -40,8 +40,12 @@ export interface MCPServerConfig {
 
 	/** Transport configuration */
 	transport: {
+		/** "stdio" starts a local program; "sse" connects to a server by URL. */
 		type: "stdio" | "sse";
-		url?: string; // For SSE transport
+		/** Server URL: http(s):// (Streamable HTTP, falls back to SSE) or ws(s):// */
+		url?: string;
+		/** HTTP headers sent with every request, e.g. Authorization */
+		headers?: Record<string, string>;
 	};
 
 	/** Tags for categorizing servers */

@@ -114,6 +114,12 @@ export class MCPServersConfigModal extends Modal {
 
 			if (config.transport?.type === "sse" && config.transport.url) {
 				serverConfig.url = config.transport.url;
+				if (
+					config.transport.headers &&
+					Object.keys(config.transport.headers).length > 0
+				) {
+					serverConfig.headers = config.transport.headers;
+				}
 			} else {
 				serverConfig.command = config.command;
 				if (config.args && config.args.length > 0) {
@@ -195,6 +201,19 @@ export class MCPServersConfigModal extends Modal {
 							type: "sse",
 							url: serverConfig.url as string,
 						};
+						if (
+							serverConfig.headers &&
+							typeof serverConfig.headers === "object"
+						) {
+							config.transport.headers = Object.fromEntries(
+								Object.entries(
+									serverConfig.headers as Record<string, unknown>,
+								).filter(
+									(e): e is [string, string] =>
+										typeof e[1] === "string",
+								),
+							);
+						}
 					} else if (serverConfig.command) {
 						config.transport = { type: "stdio" };
 						config.command = serverConfig.command as string;

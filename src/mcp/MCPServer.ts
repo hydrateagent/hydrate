@@ -1,6 +1,7 @@
 import { EventEmitter } from "events";
 import { MCPClient } from "./MCPClient";
 import { StdioTransport, WebSocketTransport } from "./MCPTransport";
+import { HttpTransport } from "./HttpTransport";
 import {
 	MCPServerConfig,
 	MCPServerStatus,
@@ -117,9 +118,13 @@ export class MCPServer extends EventEmitter {
 				if (!this.config.transport.url) {
 					throw new Error("URL required for SSE transport");
 				}
-				const transport = new WebSocketTransport(
-					this.config.transport.url,
-				);
+				// "sse" covers every server reached by URL: ws:// and wss://
+				// use WebSocket; http(s):// uses Streamable HTTP with a
+				// fallback to the legacy SSE transport.
+				const url = this.config.transport.url;
+				const transport = /^wss?:\/\//i.test(url)
+					? new WebSocketTransport(url)
+					: new HttpTransport(url, this.config.transport.headers ?? {});
 				this.client = new MCPClient(transport);
 			} else {
 				const envVars: Record<string, string> = {};
