@@ -38,6 +38,24 @@ export function isSupportedMime(mime: string): boolean {
 	return SUPPORTED_MIMES.has(mime);
 }
 
+export const SVG_MIME = "image/svg+xml";
+
+// SVG never reaches the model: src/svgRaster.ts turns it into PNG first.
+export function isSvgMime(mime: string): boolean {
+	return mime === SVG_MIME;
+}
+
+// True when the path, or a URL's path, ends in .svg. Query and hash are ignored.
+export function isSvgPath(pathOrUrl: string): boolean {
+	let path = pathOrUrl;
+	try {
+		path = new URL(pathOrUrl).pathname;
+	} catch {
+		path = pathOrUrl.split(/[?#]/)[0];
+	}
+	return /\.svg$/i.test(path);
+}
+
 export function validateImageUrl(url: string): string | null {
 	let parsed: URL;
 	try {

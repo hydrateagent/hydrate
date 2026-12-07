@@ -14,9 +14,28 @@ import {
 	ImageToolResult,
 	MAX_IMAGE_BYTES,
 	isSupportedMime,
+	isSvgMime,
+	isSvgPath,
 	mimeTypeForPath,
 	validateImageUrl,
 } from "../../imageTools";
+import { rasterizeSvg, svgToPng, type SvgRasterizer } from "../../svgRaster";
+
+const SUPPORTED_IMAGE_TYPES = "png, jpg/jpeg, gif, webp, svg";
+
+async function svgResult(
+	bytes: ArrayBuffer,
+	source: string,
+	rasterize: SvgRasterizer,
+): Promise<ImageToolResult> {
+	const png = await svgToPng(bytes, rasterize);
+	return {
+		type: "image",
+		mime_type: "image/png",
+		data: arrayBufferToBase64(png),
+		source,
+	};
+}
 /**
  * Reads the content of a file within the Obsidian vault.
  * @param app - The Obsidian App instance.
@@ -279,24 +298,29 @@ export async function applyPatchesToFile(
 /**
  * Reads an image file from the vault and returns it as a structured
  * image result (base64 data + mime type) for the agent to consume.
+ * An SVG file is converted to PNG first.
  * @param app - The Obsidian App instance.
  * @param path - The vault path to the image file.
+ * @param rasterize - Draws SVG as PNG (defaults to the browser canvas);
+ *   overridable in tests.
  * @throws Error if the extension is unsupported, the file is not found,
- *   or the file exceeds MAX_IMAGE_BYTES.
+ *   the file exceeds MAX_IMAGE_BYTES, or an SVG cannot be drawn.
  */
 export async function toolReadImage(
 	app: App,
 	path: string,
+	rasterize: SvgRasterizer = rasterizeSvg,
 ): Promise<ImageToolResult> {
 	const initialNormalizedPath = path.startsWith("./")
 		? path.substring(2)
 		: path;
 	const finalNormalizedPath = normalizePath(initialNormalizedPath);
-	const mime = mimeTypeForPath(finalNormalizedPath);
-	if (!mime) {
+	const svg = isSvgPath(finalNormalizedPath);
+	const mime = svg ? null : mimeTypeForPath(finalNormalizedPath);
+	if (!svg && !mime) {
 		throw new Error(
 			`Not a supported image type: ${finalNormalizedPath} ` +
-				`(supported: png, jpg, jpeg, gif, webp)`,
+				`(supported: ${SUPPORTED_IMAGE_TYPES})`,
 		);
 	}
 	const file = app.vault.getAbstractFileByPath(finalNormalizedPath);
@@ -304,6 +328,9 @@ export async function toolReadImage(
 		throw new Error(`Image file not found: ${finalNormalizedPath}`);
 	}
 	const buffer = await app.vault.readBinary(file);
+	if (svg) {
+		return svgResult(buffer, finalNormalizedPath, rasterize);
+	}
 	if (buffer.byteLength > MAX_IMAGE_BYTES) {
 		throw new Error(
 			`Image too large (${buffer.byteLength} bytes > ` +
@@ -312,7 +339,7 @@ export async function toolReadImage(
 	}
 	return {
 		type: "image",
-		mime_type: mime,
+		mime_type: mime as string,
 		data: arrayBufferToBase64(buffer),
 		source: finalNormalizedPath,
 	};
@@ -321,15 +348,20 @@ export async function toolReadImage(
 /**
  * Fetches an image from a URL and returns it as a structured image
  * result (base64 data + mime type) for the agent to consume.
+ * An SVG response is converted to PNG first.
  * @param url - The http(s) URL to fetch.
  * @param requester - Injected request function (defaults to Obsidian's
  *   requestUrl); overridable in tests.
+ * @param rasterize - Draws SVG as PNG (defaults to the browser canvas);
+ *   overridable in tests.
  * @throws Error if the URL is invalid, the fetch fails, the response is
- *   not an image, or the image exceeds MAX_IMAGE_BYTES.
+ *   not an image, the image exceeds MAX_IMAGE_BYTES, or an SVG cannot
+ *   be drawn.
  */
 export async function toolFetchImage(
 	url: string,
 	requester: typeof requestUrl = requestUrl,
+	rasterize: SvgRasterizer = rasterizeSvg,
 ): Promise<ImageToolResult> {
 	const invalid = validateImageUrl(url);
 	if (invalid) {
@@ -343,14 +375,16 @@ export async function toolFetchImage(
 		.split(";")[0]
 		.trim()
 		.toLowerCase();
-	const mime = headerType.startsWith("image/")
-		? headerType
-		: mimeTypeForPath(url);
+	const headerIsImage = headerType.startsWith("image/");
+	if (isSvgMime(headerType) || (!headerIsImage && isSvgPath(url))) {
+		return svgResult(response.arrayBuffer, url, rasterize);
+	}
+	const mime = headerIsImage ? headerType : mimeTypeForPath(url);
 	if (!mime || !isSupportedMime(mime)) {
 		throw new Error(
 			`URL did not return an image of a supported type ` +
 				`(content-type: ${headerType || "unknown"}; supported: ` +
-				`png, jpeg, gif, webp)`,
+				`${SUPPORTED_IMAGE_TYPES})`,
 		);
 	}
 	const buffer = response.arrayBuffer;
