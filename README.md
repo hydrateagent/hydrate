@@ -16,6 +16,8 @@ Hydrate is free and open source under the [Apache License 2.0](LICENSE). The age
 
 Hydrate uses your own API key for OpenAI, Anthropic or Google. Add the key in the plugin settings and choose a model.
 
+The model picker lists the current models of each provider whose key is set, read from that provider's model list. Hydrate updates these lists when Obsidian starts (when the saved list is more than a day old) and when you change a key. To update them at any time, click **Refresh models** under the model picker in Settings → Hydrate. Without a key, or until a list has been read, the picker shows Hydrate's built-in models for that provider.
+
 ### Use your ChatGPT plan
 
 You can use your ChatGPT plan instead of an OpenAI API key.
@@ -46,6 +48,7 @@ Use any server that speaks the OpenAI chat completions API, such as Ollama, LM S
 ### Network use
 
 - Prompts, chat history and any vault content the agent reads are sent directly to the model provider you choose.
+- For each provider whose key is set, Hydrate reads the provider's model list from the same host it uses for chat (`api.openai.com`, `api.anthropic.com` or `generativelanguage.googleapis.com`), with your own key. It does this in the background when Obsidian starts and the saved list is more than a day old, when you change that provider's key, and when you click **Refresh models**. These requests carry only the key, never chat or vault content.
 - If you sign in with ChatGPT, Hydrate also contacts `auth.openai.com` to sign in, refresh and sign out. Model calls and the model list go to `api.openai.com`.
 - If you set a custom provider, prompts, chat history and vault content the agent reads go to its base URL.
 - Embeddings are sent to the embedding endpoint you configure (a local server such as LM Studio keeps them on your machine).
