@@ -1,6 +1,17 @@
 import { APICallError, RetryError } from "ai";
+import { ChatgptAuthError } from "./chatgptAuth";
 
-export type ProviderErrorType = "prompt_too_long" | "rate_limit" | "overloaded" | "auth" | "unknown";
+export type ProviderErrorType =
+	| "prompt_too_long"
+	| "rate_limit"
+	| "overloaded"
+	| "auth"
+	| "plan_limit"
+	| "plan_not_eligible"
+	| "plan_reauth"
+	| "plan_unavailable"
+	| "plan_unsupported"
+	| "unknown";
 export interface ProviderErrorInfo {
 	type: ProviderErrorType;
 	tokenGap: number | null;
@@ -26,9 +37,39 @@ const MESSAGES: Record<ProviderErrorType, string> = {
 	rate_limit: "The model provider is rate-limiting requests. Wait a moment and try again.",
 	overloaded: "The model provider is temporarily overloaded. Try again shortly.",
 	auth: "The provider rejected the API key. Check the key in your plugin settings.",
+	plan_limit:
+		"Usage limit reached. Review your plan or this app's limit in ChatGPT settings: https://chatgpt.com/settings/usage",
+	plan_not_eligible: "Your ChatGPT account cannot use its plan in other apps. Use an OpenAI API key instead.",
+	plan_reauth: "Sign in with ChatGPT again in Settings \u2192 Hydrate.",
+	plan_unavailable: "ChatGPT plan usage is unavailable right now. Try again in a moment.",
+	plan_unsupported: "This request uses a feature your ChatGPT plan does not support here: unknown.",
 	unknown:
 		"Sorry, an unexpected error occurred while processing your request. Please try again — the details are in the server logs.",
 };
+
+const PLAN_CODE_TYPES: Record<string, ProviderErrorType> = {
+	subscription_sharing_usage_limit_exceeded: "plan_limit",
+	subscription_sharing_user_not_eligible: "plan_not_eligible",
+	subscription_sharing_invalid_user: "plan_reauth",
+	subscription_sharing_usage_unavailable: "plan_unavailable",
+	subscription_sharing_user_unavailable: "plan_unavailable",
+	subscription_sharing_unsupported_capability: "plan_unsupported",
+};
+const PLAN_CODE_RE = /subscription_sharing_[a-z_]+/;
+const PLAN_PARAM_RE = /"param"\s*:\s*"([^"]+)"/;
+
+/** True when an OpenAI error body carries the plan usage-limit code (so the caller can avoid retrying it). */
+export function isPlanLimitBody(text: string): boolean {
+	return text.includes("subscription_sharing_usage_limit_exceeded");
+}
+
+/** Plan error code and param from an APICallError body, a stream error object, or an Error carrying either. */
+function findPlanError(text: string): { type: ProviderErrorType; param: string | null } | null {
+	const code = PLAN_CODE_RE.exec(text)?.[0];
+	const type = code ? PLAN_CODE_TYPES[code] : undefined;
+	if (!type) return null;
+	return { type, param: PLAN_PARAM_RE.exec(text)?.[1] ?? null };
+}
 
 // Deliberate change from the backend text: there is no server in the local plugin.
 export const LOCAL_MESSAGE_OVERRIDES: Partial<Record<ProviderErrorType, string>> = {
@@ -74,6 +115,8 @@ function stringifySafe(v: unknown): string {
 
 export function classifyProviderError(err: unknown): ProviderErrorInfo {
 	const inner = unwrap(err);
+	if (inner instanceof ChatgptAuthError && inner.reauth)
+		return { type: "plan_reauth", tokenGap: null, userMessage: MESSAGES.plan_reauth };
 	let text: string;
 	let status: number | undefined;
 	if (APICallError.isInstance(inner)) {
@@ -85,6 +128,15 @@ export function classifyProviderError(err: unknown): ProviderErrorInfo {
 		text = stringifySafe(inner);
 	}
 	const lowered = text.toLowerCase();
+
+	const plan = findPlanError(text);
+	if (plan) {
+		const userMessage =
+			plan.type === "plan_unsupported"
+				? `This request uses a feature your ChatGPT plan does not support here: ${plan.param ?? "unknown"}.`
+				: MESSAGES[plan.type];
+		return { type: plan.type, tokenGap: null, userMessage };
+	}
 
 	const parsed = parsePromptTooLong(text);
 	if (parsed || PTL_MARKERS.some((m) => lowered.includes(m))) {

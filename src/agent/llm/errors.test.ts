@@ -2,7 +2,8 @@
 import { APICallError, RetryError } from "ai";
 import { describe, expect, it } from "vitest";
 import { CONTRACT } from "../contract";
-import { classifyProviderError, isAbortError, LOCAL_MESSAGE_OVERRIDES } from "./errors";
+import { ChatgptAuthError } from "./chatgptAuth";
+import { classifyProviderError, isAbortError, isPlanLimitBody, LOCAL_MESSAGE_OVERRIDES } from "./errors";
 
 const apiError = (o: { message: string; statusCode?: number; responseBody?: string }) =>
 	new APICallError({ url: "https://x.test", requestBodyValues: {}, ...o });
@@ -85,5 +86,62 @@ describe("classifyProviderError robustness", () => {
 		const body: Record<string, unknown> = {};
 		body.self = body;
 		expect(classifyProviderError(body).type).toBe("unknown");
+	});
+});
+
+describe("ChatGPT plan errors", () => {
+	const body = (code: string, param: string | null = null) =>
+		JSON.stringify({ error: { message: "m", type: "t", code, param } });
+	const LIMIT = "Usage limit reached. Review your plan or this app's limit in ChatGPT settings: https://chatgpt.com/settings/usage";
+	const REAUTH = "Sign in with ChatGPT again in Settings \u2192 Hydrate.";
+
+	it("maps usage limit (429)", () => {
+		const r = classifyProviderError(apiError({ message: "x", statusCode: 429, responseBody: body("subscription_sharing_usage_limit_exceeded") }));
+		expect(r.type).toBe("plan_limit");
+		expect(r.userMessage).toBe(LIMIT);
+	});
+	it("maps not eligible (403)", () => {
+		const r = classifyProviderError(apiError({ message: "x", statusCode: 403, responseBody: body("subscription_sharing_user_not_eligible") }));
+		expect(r.type).toBe("plan_not_eligible");
+		expect(r.userMessage).toBe("Your ChatGPT account cannot use its plan in other apps. Use an OpenAI API key instead.");
+	});
+	it("maps invalid user (401) and ChatgptAuthError.reauth", () => {
+		const r = classifyProviderError(apiError({ message: "x", statusCode: 401, responseBody: body("subscription_sharing_invalid_user") }));
+		expect(r.type).toBe("plan_reauth");
+		expect(r.userMessage).toBe(REAUTH);
+		const a = classifyProviderError(new ChatgptAuthError("invalid_grant", "gone", true));
+		expect(a.type).toBe("plan_reauth");
+		expect(a.userMessage).toBe(REAUTH);
+		expect(classifyProviderError(new ChatgptAuthError("x", "y", false)).type).not.toBe("plan_reauth");
+	});
+	it("maps unavailable (503)", () => {
+		for (const code of ["subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"]) {
+			const r = classifyProviderError(apiError({ message: "x", statusCode: 503, responseBody: body(code) }));
+			expect(r.type).toBe("plan_unavailable");
+			expect(r.userMessage).toBe("ChatGPT plan usage is unavailable right now. Try again in a moment.");
+		}
+	});
+	it("maps unsupported capability and names the param", () => {
+		const r = classifyProviderError(apiError({ message: "x", statusCode: 400, responseBody: body("subscription_sharing_unsupported_capability", "temperature") }));
+		expect(r.type).toBe("plan_unsupported");
+		expect(r.userMessage).toBe("This request uses a feature your ChatGPT plan does not support here: temperature.");
+		const u = classifyProviderError(apiError({ message: "x", statusCode: 400, responseBody: body("subscription_sharing_unsupported_capability") }));
+		expect(u.userMessage).toContain("here: unknown.");
+	});
+	it("reads a code from a stream error object", () => {
+		const r = classifyProviderError({ type: "error", error: { code: "subscription_sharing_usage_limit_exceeded", message: "m" } });
+		expect(r.type).toBe("plan_limit");
+		const w = classifyProviderError({ error: { code: "subscription_sharing_unsupported_capability", param: "top_p" } });
+		expect(w.userMessage).toContain("top_p");
+	});
+	it("reads a code from an Error message or cause", () => {
+		const o = { type: "error", error: { code: "subscription_sharing_user_not_eligible" } };
+		expect(classifyProviderError(new Error(JSON.stringify(o))).type).toBe("plan_not_eligible");
+		expect(classifyProviderError(Object.assign(new Error("outer"), { cause: o })).type).toBe("plan_not_eligible");
+	});
+	it("isPlanLimitBody detects the usage-limit code", () => {
+		expect(isPlanLimitBody(body("subscription_sharing_usage_limit_exceeded"))).toBe(true);
+		expect(isPlanLimitBody(body("rate_limit_exceeded"))).toBe(false);
+		expect(isPlanLimitBody("")).toBe(false);
 	});
 });
