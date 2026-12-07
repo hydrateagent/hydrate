@@ -885,10 +885,6 @@ export default class HydratePlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
-		// The chat's plan indicator follows the OpenAI source and model.
-		for (const leaf of this.app.workspace.getLeavesOfType(HYDRATE_VIEW_TYPE)) {
-			if (leaf.view instanceof HydrateView) leaf.view.updatePlanIndicator();
-		}
 	}
 
 	// --- Helper function to get registry entries (for agent/slash commands) ---
