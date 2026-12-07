@@ -54,3 +54,21 @@ describe("providerKeys", () => {
 		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 });
+
+describe("providerKeys custom", () => {
+	const base = { ...keys, openaiSource: "apiKey" as const };
+	it("builds keys.custom when enabled with base URL and model", () => {
+		const { keeper } = signedOutKeeper();
+		const k = providerKeys(
+			{ ...base, customProviderEnabled: true, customBaseUrl: "http://h/v1/chat/completions", customModel: "m", customApiKey: "k" },
+			keeper,
+		);
+		expect(k.custom).toEqual({ baseUrl: "http://h/v1", apiKey: "k", model: "m" });
+	});
+	it("omits keys.custom when disabled or incomplete", () => {
+		const { keeper } = signedOutKeeper();
+		expect(providerKeys({ ...base, customBaseUrl: "http://h", customModel: "m" }, keeper).custom).toBeUndefined();
+		expect(providerKeys({ ...base, customProviderEnabled: true, customModel: "m" }, keeper).custom).toBeUndefined();
+		expect(providerKeys({ ...base, customProviderEnabled: true, customBaseUrl: "http://h" }, keeper).custom).toBeUndefined();
+	});
+});

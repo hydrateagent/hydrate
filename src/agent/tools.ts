@@ -19,6 +19,8 @@ const toSchema = (s: unknown) => jsonSchema(s as Parameters<typeof jsonSchema>[0
 
 const EMPTY_SCHEMA = (): JsonObject => ({ type: "object", properties: {} });
 
+const IMAGE_TOOLS = new Set(["readImage", "fetchImage"]);
+
 /**
  * Tools carry no `execute`: the loop returns calls to the plugin, which runs them.
  * Built-ins first (contract order), then MCP tools sorted by name for a stable
@@ -27,11 +29,13 @@ const EMPTY_SCHEMA = (): JsonObject => ({ type: "object", properties: {} });
 export function buildToolSet(
 	mcpTools: MCPToolSchemaWithMetadata[],
 	warn: (message: string) => void = (m) => devLog.warn(m),
+	opts: { images: boolean } = { images: true },
 ): AgentToolSet {
 	const tools: ToolSet = {};
 	const mcpRouting = new Map<string, MCPToolInfo>();
 
 	for (const t of CONTRACT.tools) {
+		if (!opts.images && IMAGE_TOOLS.has(t.name)) continue;
 		tools[t.name] = tool({ description: t.description, inputSchema: toSchema(t.parameters) });
 	}
 

@@ -1,5 +1,5 @@
 import type { TokenKeeper } from "./agent/llm/chatgptAuth";
-import type { ApiKeys } from "./agent/llm/providers";
+import { normalizeBaseUrl, type ApiKeys } from "./agent/llm/providers";
 import type { PlanModel } from "./agent/llm/planModels";
 import type { OpenaiSource } from "./models";
 
@@ -9,6 +9,12 @@ export interface KeySettings {
 	anthropicApiKey?: string;
 	googleApiKey?: string;
 	chatgptPlanModels?: PlanModel[];
+	customProviderEnabled?: boolean;
+	customBaseUrl?: string;
+	customModel?: string;
+	customApiKey?: string;
+	customContextWindow?: number;
+	customSupportsImages?: boolean;
 }
 
 /**
@@ -19,10 +25,15 @@ export interface KeySettings {
  */
 export function providerKeys(settings: KeySettings, keeper: TokenKeeper): ApiKeys {
 	const plan = settings.openaiSource === "chatgptPlan";
+	const customBaseUrl = normalizeBaseUrl(settings.customBaseUrl ?? "");
+	const customModel = (settings.customModel ?? "").trim();
 	return {
 		openai: plan ? "" : (settings.openaiApiKey ?? ""),
 		anthropic: settings.anthropicApiKey ?? "",
 		google: settings.googleApiKey ?? "",
+		...(settings.customProviderEnabled && customBaseUrl && customModel
+			? { custom: { baseUrl: customBaseUrl, apiKey: (settings.customApiKey ?? "").trim(), model: customModel } }
+			: {}),
 		...(plan
 			? {
 					openaiPlan: keeper,

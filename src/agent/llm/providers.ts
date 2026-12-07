@@ -1,13 +1,14 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel, streamText } from "ai";
 import { CONTRACT } from "../contract";
 import type { TokenKeeper } from "./chatgptAuth";
 import { nodeFetch } from "./nodeFetch";
 import { createPlanFetch } from "./planFetch";
 
-export type Provider = "openai" | "anthropic" | "google";
+export type Provider = "openai" | "anthropic" | "google" | "custom";
 export interface ApiKeys {
 	openai: string;
 	anthropic: string;
@@ -15,6 +16,8 @@ export interface ApiKeys {
 	openaiPlan?: TokenKeeper;
 	// Model slugs the ChatGPT plan offers; set with openaiPlan.
 	openaiPlanModels?: string[];
+	// An OpenAI-compatible endpoint; set when the custom provider is configured.
+	custom?: { baseUrl: string; apiKey: string; model: string };
 }
 export type ProviderOptions = NonNullable<Parameters<typeof streamText>[0]["providerOptions"]>;
 
@@ -25,7 +28,23 @@ export class ConfigError extends Error {
 	}
 }
 
+export const CUSTOM_PREFIX = "custom:";
+export const customModelId = (model: string): string => `${CUSTOM_PREFIX}${model}`;
+export const isCustomModel = (id: string): boolean => id.startsWith(CUSTOM_PREFIX);
+
+export const CUSTOM_CONFIG_ERROR = "Set a base URL and model for the custom provider in Settings → Hydrate.";
+
+/** Trims the URL and drops a trailing slash and a trailing `/chat/completions`. */
+export function normalizeBaseUrl(url: string): string {
+	return url
+		.trim()
+		.replace(/\/+$/, "")
+		.replace(/\/chat\/completions$/, "")
+		.replace(/\/+$/, "");
+}
+
 export function providerOf(modelId: string): Provider {
+	if (isCustomModel(modelId)) return "custom";
 	if (modelId.startsWith("gpt-")) return "openai";
 	if (modelId.startsWith("claude-")) return "anthropic";
 	if (modelId.startsWith("gemini-")) return "google";
@@ -35,7 +54,7 @@ export function providerOf(modelId: string): Provider {
 type Factory = (id: string) => LanguageModel;
 const cache = new Map<string, Factory>();
 
-function factoryFor(provider: Provider, apiKey: string): Factory {
+function factoryFor(provider: Exclude<Provider, "custom">, apiKey: string): Factory {
 	const key = `${provider}\0${apiKey}`;
 	let f = cache.get(key);
 	if (!f) {
@@ -47,6 +66,17 @@ function factoryFor(provider: Provider, apiKey: string): Factory {
 				: provider === "anthropic"
 					? createAnthropic(settings)
 					: createGoogleGenerativeAI(settings);
+		cache.set(key, f);
+	}
+	return f;
+}
+
+function customFactoryFor(baseUrl: string, apiKey: string): Factory {
+	const key = `custom\0${baseUrl}\0${apiKey}`;
+	let f = cache.get(key);
+	if (!f) {
+		// No apiKey ⇒ no Authorization header.
+		f = createOpenAICompatible({ name: "custom", baseURL: baseUrl, apiKey: apiKey || undefined, fetch: nodeFetch });
 		cache.set(key, f);
 	}
 	return f;
@@ -66,6 +96,12 @@ function planFactoryFor(keeper: TokenKeeper): Factory {
 export function getModel(modelId: string, keys: ApiKeys): LanguageModel {
 	const provider = providerOf(modelId);
 	if (provider === "openai" && keys.openaiPlan) return planFactoryFor(keys.openaiPlan)(modelId);
+	if (provider === "custom") {
+		const c = keys.custom;
+		const baseUrl = c ? normalizeBaseUrl(c.baseUrl) : "";
+		if (!c || !baseUrl) throw new ConfigError(CUSTOM_CONFIG_ERROR);
+		return customFactoryFor(baseUrl, c.apiKey)(modelId.slice(CUSTOM_PREFIX.length));
+	}
 	const apiKey = keys[provider];
 	if (!apiKey) throw new ConfigError(CONTRACT.configErrors[provider]);
 	return factoryFor(provider, apiKey)(modelId);
@@ -106,5 +142,7 @@ export function pickSummarizer(modelId: string, planModels?: string[]): string {
 			return !planModels || planModels.includes("gpt-6-luna") ? "gpt-6-luna" : modelId;
 		case "google":
 			return "gemini-3.5-flash-lite";
+		case "custom":
+			return modelId;
 	}
 }

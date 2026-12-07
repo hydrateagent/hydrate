@@ -22,7 +22,7 @@ describe("resolveContextLimits", () => {
 		expect(resolveContextLimits("claude-sonnet-5", { input: 5_000_000 }).window).toBe(1_000_000);
 	});
 	it("clamps input override up to the minimum", () => {
-		expect(resolveContextLimits("claude-sonnet-5", { input: 10 }).window).toBe(8_192);
+		expect(resolveContextLimits("claude-sonnet-5", { input: 10 }).window).toBe(4_096);
 	});
 	it("floors microcompact", () => {
 		const r = resolveContextLimits("claude-sonnet-5", { input: 100_001, output: 257 });
@@ -35,5 +35,14 @@ describe("resolveContextLimits", () => {
 		const r = resolveContextLimits("gpt-6.2-astra", { input: 400_000 });
 		expect(r.window).toBe(400_000);
 		expect(r.output).toBe(resolveContextLimits("gpt-6-sol").output);
+	});
+});
+
+describe("resolveContextLimits custom", () => {
+	it("accepts a 4096 window without clamping it up", () => {
+		expect(resolveContextLimits("custom:m", { input: 4096, output: 1024 }).window).toBe(4096);
+	});
+	it("is not capped by the fallback window", () => {
+		expect(resolveContextLimits("custom:m", { input: 500_000 }).window).toBe(500_000);
 	});
 });

@@ -2,7 +2,7 @@
 import type { streamText } from "ai";
 import { describe, expect, it } from "vitest";
 import { CONTRACT } from "../contract";
-import { ConfigError, getModel, pickSummarizer, providerOf, providerOptionsFor } from "./providers";
+import { ConfigError, getModel, normalizeBaseUrl, pickSummarizer, providerOf, providerOptionsFor } from "./providers";
 
 const none = { openai: "", anthropic: "", google: "" };
 const keys = { openai: "sk-o", anthropic: "sk-a", google: "g-key" };
@@ -79,5 +79,34 @@ describe("pickSummarizer", () => {
 	});
 	it("ignores the plan list for other providers", () => {
 		expect(pickSummarizer("claude-opus-5-5", [])).toBe("claude-haiku-4-5");
+	});
+});
+
+describe("custom provider", () => {
+	const custom = { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:32b" };
+	it("routes custom: ids to custom", () => {
+		for (const id of ["custom:gpt-5", "custom:openai/gpt-5", "custom:claude-x"]) {
+			expect(providerOf(id)).toBe("custom");
+		}
+	});
+	it("builds a model with the prefix stripped", () => {
+		const m = getModel("custom:qwen3:32b", { ...none, custom }) as { provider: string; modelId: string };
+		expect(m.modelId).toBe("qwen3:32b");
+		expect(m.provider).toContain("custom");
+	});
+	it("throws the config error without custom keys", () => {
+		expect(() => getModel("custom:x", none)).toThrow(ConfigError);
+		expect(() => getModel("custom:x", none)).toThrow(
+			"Set a base URL and model for the custom provider in Settings → Hydrate.",
+		);
+	});
+	it("normalizes base URLs", () => {
+		expect(normalizeBaseUrl("http://h/v1/")).toBe("http://h/v1");
+		expect(normalizeBaseUrl("http://h/v1/chat/completions")).toBe("http://h/v1");
+		expect(normalizeBaseUrl(" https://openrouter.ai/api/v1 ")).toBe("https://openrouter.ai/api/v1");
+	});
+	it("summarizes with itself and has no provider options", () => {
+		expect(pickSummarizer("custom:m")).toBe("custom:m");
+		expect(providerOptionsFor("custom:m")).toEqual({});
 	});
 });

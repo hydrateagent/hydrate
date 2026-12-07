@@ -4,6 +4,7 @@ import {
 	getModelDefaults,
 	type TokenLimitOverrides,
 } from "../modelLimits";
+import { isCustomModel } from "./llm/providers";
 
 // Port of src/model_limits.py threshold arithmetic.
 const AUTOCOMPACT_BUFFER_TOKENS = 13_000;
@@ -27,7 +28,9 @@ export function resolveContextLimits(
 ): ResolvedLimits {
 	const defaults = getModelDefaults(modelId);
 	const inputBase = overrides?.input ?? defaults.input;
-	const window = Math.min(defaults.input, clamp(inputBase, INPUT_LIMIT_RANGE));
+	// A custom model has no table entry: its window is the user's setting.
+	const clamped = clamp(inputBase, INPUT_LIMIT_RANGE);
+	const window = isCustomModel(modelId) ? clamped : Math.min(defaults.input, clamped);
 	const output = clamp(overrides?.output ?? defaults.output, OUTPUT_LIMIT_RANGE);
 	const effective = window - output;
 	const autocompact = effective - AUTOCOMPACT_BUFFER_TOKENS;

@@ -42,7 +42,7 @@ export const FALLBACK_TOKEN_LIMITS: TokenLimits = {
 // Override bounds: the settings UI rejects values outside these ranges and
 // src/agent/limits.ts clamps to them.
 export const OUTPUT_LIMIT_RANGE = { min: 256, max: 131_072 };
-export const INPUT_LIMIT_RANGE = { min: 8_192, max: 2_000_000 };
+export const INPUT_LIMIT_RANGE = { min: 4_096, max: 2_000_000 };
 
 // ChatGPT plan models arrive from the server under slugs this table does
 // not know; an unknown gpt- slug takes the gpt-6-sol limits.
