@@ -114,6 +114,14 @@ describe("ChatGPT plan errors", () => {
 		expect(a.userMessage).toBe(REAUTH);
 		expect(classifyProviderError(new ChatgptAuthError("x", "y", false)).type).not.toBe("plan_reauth");
 	});
+	it("shows a non-reauth ChatgptAuthError's own message", () => {
+		const net = new ChatgptAuthError("network", "Could not reach ChatGPT to renew sign-in. Try again.");
+		const r = classifyProviderError(net);
+		expect(r.type).toBe("unknown");
+		expect(r.userMessage).toBe("Could not reach ChatGPT to renew sign-in. Try again.");
+		const wrapped = classifyProviderError(new Error("outer", { cause: net }));
+		expect(wrapped.userMessage).toBe("Could not reach ChatGPT to renew sign-in. Try again.");
+	});
 	it("maps unavailable (503)", () => {
 		for (const code of ["subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"]) {
 			const r = classifyProviderError(apiError({ message: "x", statusCode: 503, responseBody: body(code) }));

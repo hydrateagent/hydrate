@@ -128,8 +128,11 @@ function stringifySafe(v: unknown): string {
 
 export function classifyProviderError(err: unknown): ProviderErrorInfo {
 	const inner = unwrap(err);
-	if (inner instanceof ChatgptAuthError && inner.reauth)
-		return { type: "plan_reauth", tokenGap: null, userMessage: MESSAGES.plan_reauth };
+	if (inner instanceof ChatgptAuthError) {
+		return inner.reauth
+			? { type: "plan_reauth", tokenGap: null, userMessage: MESSAGES.plan_reauth }
+			: { type: "unknown", tokenGap: null, userMessage: inner.message };
+	}
 	let text: string;
 	let status: number | undefined;
 	if (APICallError.isInstance(inner)) {
