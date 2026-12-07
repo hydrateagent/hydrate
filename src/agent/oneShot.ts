@@ -1,6 +1,6 @@
 import { streamText } from "ai";
 import { getModelDefaults } from "../modelLimits";
-import { getModel as defaultGetModel, providerOptionsFor, type ApiKeys } from "./llm/providers";
+import { getModel as defaultGetModel, providerOf, providerOptionsFor, type ApiKeys } from "./llm/providers";
 
 export class OutputLimitError extends Error {
 	constructor() {
@@ -48,7 +48,7 @@ export async function generateOnce(opts: {
 		system: opts.system,
 		prompt: opts.prompt,
 		maxOutputTokens: getModelDefaults(opts.modelId).output,
-		providerOptions: providerOptionsFor(opts.modelId),
+		providerOptions: providerOptionsFor(opts.modelId, { plan: !!opts.keys.openaiPlan && providerOf(opts.modelId) === "openai" }),
 		abortSignal: opts.signal,
 		maxRetries: 2,
 		onError: () => {}, // errors surface as stream parts; the SDK default would log the full error

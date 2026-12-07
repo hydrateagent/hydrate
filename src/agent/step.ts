@@ -100,6 +100,7 @@ function appendNotice(messages: ModelMessage[], notice: string): ModelMessage[] 
 export async function runStep(opts: {
 	model: LanguageModel;
 	modelId: string;
+	plan?: boolean;
 	messages: ModelMessage[];
 	tools: ToolSet;
 	maxOutputTokens: number;
@@ -120,7 +121,7 @@ export async function runStep(opts: {
 		messages,
 		tools: opts.tools,
 		maxOutputTokens: opts.maxOutputTokens,
-		providerOptions: providerOptionsFor(opts.modelId),
+		providerOptions: providerOptionsFor(opts.modelId, { plan: !!opts.plan }),
 		abortSignal: opts.signal,
 		maxRetries: 2,
 		allowSystemInMessages: true,

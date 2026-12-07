@@ -3,13 +3,16 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel, streamText } from "ai";
 import { CONTRACT } from "../contract";
+import type { TokenKeeper } from "./chatgptAuth";
 import { nodeFetch } from "./nodeFetch";
+import { createPlanFetch } from "./planFetch";
 
 export type Provider = "openai" | "anthropic" | "google";
 export interface ApiKeys {
 	openai: string;
 	anthropic: string;
 	google: string;
+	openaiPlan?: TokenKeeper;
 }
 export type ProviderOptions = NonNullable<Parameters<typeof streamText>[0]["providerOptions"]>;
 
@@ -47,14 +50,26 @@ function factoryFor(provider: Provider, apiKey: string): Factory {
 	return f;
 }
 
+const planFactories = new WeakMap<TokenKeeper, Factory>();
+
+function planFactoryFor(keeper: TokenKeeper): Factory {
+	let f = planFactories.get(keeper);
+	if (!f) {
+		f = createOpenAI({ apiKey: "chatgpt-plan", fetch: createPlanFetch(keeper) });
+		planFactories.set(keeper, f);
+	}
+	return f;
+}
+
 export function getModel(modelId: string, keys: ApiKeys): LanguageModel {
 	const provider = providerOf(modelId);
+	if (provider === "openai" && keys.openaiPlan) return planFactoryFor(keys.openaiPlan)(modelId);
 	const apiKey = keys[provider];
 	if (!apiKey) throw new ConfigError(CONTRACT.configErrors[provider]);
 	return factoryFor(provider, apiKey)(modelId);
 }
 
-export function providerOptionsFor(modelId: string): ProviderOptions {
+export function providerOptionsFor(modelId: string, opts: { plan: boolean } = { plan: false }): ProviderOptions {
 	switch (providerOf(modelId)) {
 		case "openai":
 			return {
@@ -62,6 +77,7 @@ export function providerOptionsFor(modelId: string): ProviderOptions {
 					store: false,
 					reasoningEffort: "medium",
 					include: ["reasoning.encrypted_content"],
+					...(opts.plan ? { systemMessageMode: "developer" as const } : {}),
 				},
 			};
 		case "google":
