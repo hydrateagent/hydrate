@@ -1,6 +1,7 @@
 // Refreshes the saved model lists. Pure (no obsidian imports): the plugin
 // supplies the fetcher and shows the Notices.
 import type { CatalogModel, CustomModelList, ProviderModelList } from "./agent/llm/modelLists";
+import { PROVIDER_LABEL } from "./agent/llm/keys";
 import { normalizeBaseUrl } from "./agent/llm/providers";
 
 export const REFRESH_AGE_MS = 24 * 60 * 60 * 1000;
@@ -112,4 +113,16 @@ export async function refreshProviderLists(opts: {
 	}
 	const failures = outcomes.filter((o): o is RefreshFailure => o !== null);
 	return { changed: attempted > failures.length, failures };
+}
+
+/**
+ * The Notice texts for failed refreshes: none for a non-forced (startup)
+ * refresh, one per failed provider for a user-initiated one. The custom
+ * provider's message already names its base URL, so it is shown alone.
+ */
+export function refreshNotices(failures: RefreshFailure[], force: boolean): string[] {
+	if (!force) return [];
+	return failures.map((f) =>
+		f.provider === "custom" ? f.message : `Could not refresh ${PROVIDER_LABEL[f.provider]} models: ${f.message}`,
+	);
 }

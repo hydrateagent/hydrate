@@ -34,11 +34,10 @@ import {
 import { needsInitialSave, normalizeSettings } from "./settingsDefaults";
 import { validSelectedModel, type OpenaiSource } from "./models";
 import { providerKeys } from "./providerKeys";
-import { refreshProviderLists, type CatalogProvider, type ProviderModels } from "./modelCatalog";
+import { refreshNotices, refreshProviderLists, type CatalogProvider, type ProviderModels } from "./modelCatalog";
 import { TokenKeeper, type ChatgptSession } from "./agent/llm/chatgptAuth";
 import { createNodeFetch, nodeFetch } from "./agent/llm/nodeFetch";
 import { fetchCustomModelList, fetchModelList } from "./agent/llm/modelLists";
-import { PROVIDER_LABEL } from "./agent/llm/keys";
 import type { PlanModel } from "./agent/llm/planModels";
 import type { ApiKeys } from "./agent/llm/providers";
 
@@ -901,8 +900,9 @@ export default class HydratePlugin extends Plugin {
 
 	/**
 	 * Reads each keyed provider's model list (and the custom provider's) and saves it. A failed provider
-	 * keeps its old list and shows one Notice (never the key). `force: false`
-	 * skips lists fetched within the last 24 h.
+	 * keeps its old list. A forced (user-initiated) refresh shows one Notice per
+	 * failure, never the key; `force: false` (startup) skips lists fetched within
+	 * the last 24 h and stays quiet.
 	 */
 	async refreshModelLists(opts: { force: boolean; only?: CatalogProvider | "custom" }): Promise<void> {
 		const { changed, failures } = await refreshProviderLists({
@@ -918,9 +918,8 @@ export default class HydratePlugin extends Plugin {
 			this.settingTab?.refreshModelDropdown();
 			this.settingTab?.refreshCustomModelField();
 		}
-		for (const f of failures) {
-			new Notice(`Could not refresh ${PROVIDER_LABEL[f.provider]} models: ${f.message}`);
-		}
+		for (const f of failures) devLog.debug(`Model list refresh failed (${f.provider}): ${f.message}`);
+		for (const text of refreshNotices(failures, opts.force)) new Notice(text);
 	}
 
 	async saveSettings() {

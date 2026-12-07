@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { hasCatalogKey, needsRefresh, openaiSourceRefreshNeeded, refreshProviderLists, customRefreshable, REFRESH_AGE_MS, type CatalogSettings } from "./modelCatalog";
+import { hasCatalogKey, needsRefresh, openaiSourceRefreshNeeded, refreshProviderLists, customRefreshable, refreshNotices, REFRESH_AGE_MS, type CatalogSettings } from "./modelCatalog";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 100 * HOUR;
@@ -141,5 +141,21 @@ describe("custom provider list", () => {
 		await refreshProviderLists({ settings: settings({ ...on, googleApiKey: "k" }), force: true, only: "custom", now: NOW, fetchList, fetchCustom });
 		expect(fetchList).not.toHaveBeenCalled();
 		expect(fetchCustom).toHaveBeenCalled();
+	});
+});
+
+describe("refreshNotices", () => {
+	const failures = [
+		{ provider: "anthropic" as const, message: "HTTP 401" },
+		{ provider: "custom" as const, message: "Could not reach http://localhost:1234/v1." },
+	];
+	it("shows nothing for a non-forced (startup) refresh", () => {
+		expect(refreshNotices(failures, false)).toEqual([]);
+	});
+	it("shows one notice per failed provider for a forced refresh; custom is the message alone", () => {
+		expect(refreshNotices(failures, true)).toEqual([
+			"Could not refresh Anthropic models: HTTP 401",
+			"Could not reach http://localhost:1234/v1.",
+		]);
 	});
 });
