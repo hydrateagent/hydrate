@@ -513,6 +513,78 @@
       "topP": 0.95,
       "topK": 64,
       "maxTemperature": 2
+    },
+    {
+      "name": "models/gemini-3.8-flash-nano-banana-preview",
+      "version": "x",
+      "displayName": "Nano Banana",
+      "description": "Nano Banana",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ]
+    },
+    {
+      "name": "models/gemini-robotics-er-1.5-preview",
+      "version": "x",
+      "displayName": "Gemini Robotics-ER 1.5 Preview",
+      "description": "Gemini Robotics-ER 1.5 Preview",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ]
+    },
+    {
+      "name": "models/gemini-2.5-computer-use-preview-10-2025",
+      "version": "x",
+      "displayName": "Gemini 2.5 Computer Use Preview",
+      "description": "Gemini 2.5 Computer Use Preview",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ]
+    },
+    {
+      "name": "models/gemini-2.5-flash",
+      "version": "x",
+      "displayName": "Gemini 2.5 Flash",
+      "description": "Gemini 2.5 Flash",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ]
+    },
+    {
+      "name": "models/gemini-4-pro-preview",
+      "version": "x",
+      "displayName": "Gemini 4 Pro Preview",
+      "description": "Gemini 4 Pro Preview",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ]
+    },
+    {
+      "name": "models/gemini-flash-latest",
+      "version": "x",
+      "displayName": "Gemini Flash Latest",
+      "description": "Gemini Flash Latest",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ]
     }
   ]
 }

@@ -3,6 +3,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel, streamText } from "ai";
+import { undatedId } from "../../modelLimits";
 import { CONTRACT } from "../contract";
 import type { TokenKeeper } from "./chatgptAuth";
 import { nodeFetch } from "./nodeFetch";
@@ -138,7 +139,9 @@ export function providerOptionsFor(modelId: string, opts: { plan: boolean } = { 
  * selected model itself. Without a list the cheap id is used.
  */
 export function pickSummarizer(modelId: string, available?: string[]): string {
-	const cheap = (id: string) => (!available || available.includes(id) ? id : modelId);
+	// A listed dated id (`claude-haiku-4-5-20251001`) stands in for its undated id.
+	const cheap = (id: string) =>
+		!available ? id : available.includes(id) ? id : available.find((a) => undatedId(a) === id) ?? modelId;
 	switch (providerOf(modelId)) {
 		case "anthropic":
 			return cheap("claude-haiku-4-5");

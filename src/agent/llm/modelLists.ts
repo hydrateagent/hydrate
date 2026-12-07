@@ -1,3 +1,4 @@
+import { gptMajor } from "../../modelLimits";
 import { PROVIDER_LABEL } from "./keys";
 
 const TIMEOUT_MS = 30_000;
@@ -31,9 +32,35 @@ const OPENAI_EXCLUDE = [
 	"healthcare",
 	"translate",
 	"whisper",
+	"live",
 ];
-const GOOGLE_EXCLUDE = ["embedding", "image", "tts", "live", "audio", "transcribe"];
+const GOOGLE_EXCLUDE = [
+	"embedding",
+	"image",
+	"tts",
+	"live",
+	"audio",
+	"transcribe",
+	"nano-banana",
+	"robotics",
+	"computer-use",
+];
 const DATED_SNAPSHOT = /-\d{4}-\d{2}-\d{2}$/;
+const MIN_OPENAI_MAJOR = 5;
+
+/** `[major, minor]` of a `gemini-<major>[.<minor>]` id, or null for an unversioned alias. */
+function geminiVersion(id: string): [number, number] | null {
+	const m = /^gemini-(\d+)(?:\.(\d+))?(?:-|$)/.exec(id);
+	return m ? [Number(m[1]), Number(m[2] ?? 0)] : null;
+}
+
+/** Newest version first; equal versions keep server order; unversioned aliases (`gemini-flash-latest`) go last. */
+function byGeminiVersion(a: CatalogModel, b: CatalogModel): number {
+	const va = geminiVersion(a.id);
+	const vb = geminiVersion(b.id);
+	if (!va || !vb) return (va ? 0 : 1) - (vb ? 0 : 1);
+	return vb[0] - va[0] || vb[1] - va[1];
+}
 
 function objects(list: unknown): Record<string, unknown>[] {
 	if (!Array.isArray(list)) return [];
@@ -56,12 +83,12 @@ function withSizes(model: CatalogModel, contextWindow: unknown, maxOutput: unkno
 	return model;
 }
 
-/** `GET /v1/models` reply: `gpt-` chat models, newest `created` first. */
+/** `GET /v1/models` reply: `gpt-` chat models from gpt-5 on, newest `created` first. */
 export function parseOpenaiModels(json: unknown): CatalogModel[] {
 	const rows: { model: CatalogModel; created: number }[] = [];
 	for (const e of objects(record(json).data)) {
 		const id = e.id;
-		if (typeof id !== "string" || !id.startsWith("gpt-")) continue;
+		if (typeof id !== "string" || (gptMajor(id) ?? 0) < MIN_OPENAI_MAJOR) continue;
 		if (OPENAI_EXCLUDE.some((s) => id.includes(s)) || DATED_SNAPSHOT.test(id)) continue;
 		rows.push({ model: { id, displayName: id }, created: typeof e.created === "number" ? e.created : 0 });
 	}
@@ -87,7 +114,7 @@ export function parseAnthropicModels(json: unknown): { models: CatalogModel[]; n
 	return { models, nextAfter };
 }
 
-/** Google `GET /v1beta/models` page: `gemini-` models that support `generateContent`, server order. */
+/** Google `GET /v1beta/models` page: `gemini-` models that support `generateContent`, newest version first. */
 export function parseGoogleModels(json: unknown): { models: CatalogModel[]; nextPageToken: string | null } {
 	const root = record(json);
 	const models: CatalogModel[] = [];
@@ -101,7 +128,7 @@ export function parseGoogleModels(json: unknown): { models: CatalogModel[]; next
 		models.push(withSizes({ id, displayName: name }, e.inputTokenLimit, e.outputTokenLimit));
 	}
 	const nextPageToken = typeof root.nextPageToken === "string" && root.nextPageToken ? root.nextPageToken : null;
-	return { models, nextPageToken };
+	return { models: models.sort(byGeminiVersion), nextPageToken };
 }
 
 async function getJson(
@@ -163,5 +190,5 @@ export async function fetchModelList(
 		}
 		if (!cursor) break;
 	}
-	return out;
+	return provider === "google" ? out.sort(byGeminiVersion) : out;
 }

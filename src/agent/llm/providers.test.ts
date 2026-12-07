@@ -83,6 +83,13 @@ describe("pickSummarizer", () => {
 		expect(pickSummarizer("gemini-9", ["gemini-9"])).toBe("gemini-9");
 		expect(pickSummarizer("gemini-9", ["gemini-9", "gemini-3.5-flash-lite"])).toBe("gemini-3.5-flash-lite");
 	});
+	it("picks a listed dated id for the undated summarizer id", () => {
+		expect(pickSummarizer("claude-opus-6-20260301", ["claude-opus-6-20260301", "claude-haiku-4-5-20251001"])).toBe(
+			"claude-haiku-4-5-20251001",
+		);
+		expect(pickSummarizer("claude-opus-6", ["claude-haiku-4-5-20251001", "claude-haiku-4-5"])).toBe("claude-haiku-4-5");
+		expect(pickSummarizer("claude-opus-6", ["claude-opus-6", "claude-haiku-4-5-extra"])).toBe("claude-opus-6");
+	});
 	it("keeps a custom model on itself", () => {
 		expect(pickSummarizer("custom:m")).toBe("custom:m");
 		expect(pickSummarizer("custom:m", ["custom:m"])).toBe("custom:m");

@@ -4,6 +4,7 @@ import {
 	ALLOWED_MODELS,
 	isAllowedModel,
 	limitOverridesFor,
+	tokenLimitKey,
 	modelDefaultsFor,
 	modelOptions,
 	validSelectedModel,
@@ -221,6 +222,36 @@ describe("catalog lists", () => {
 		expect(opts).not.toContain("claude-opus-6");
 		expect(opts).toContain("claude-haiku-4-5");
 		expect(modelDefaultsFor(settings({ ...noKey, providerModels: { anthropic: { fetchedAt: at, models: [{ id: "claude-opus-6", displayName: "x", contextWindow: 500_000 }] } } }), "claude-opus-6").input).not.toBe(500_000);
+	});
+	it("keeps a saved undated id as its listed dated id", () => {
+		const dated = {
+			fetchedAt: at,
+			models: [
+				{ id: "claude-opus-6-20260301", displayName: "Claude Opus 6" },
+				{ id: "claude-sonnet-5-20260101", displayName: "Claude Sonnet 5" },
+			],
+		};
+		const s = settings({ ...keys, selectedModel: "claude-sonnet-5", providerModels: { anthropic: dated } });
+		expect(validSelectedModel(s)).toBe("claude-sonnet-5-20260101");
+	});
+	it("applies overrides saved under the undated id to the dated id", () => {
+		const dated = { fetchedAt: at, models: [{ id: "claude-sonnet-5-20260101", displayName: "Claude Sonnet 5" }] };
+		const s = settings({
+			...keys,
+			providerModels: { anthropic: dated },
+			modelTokenLimits: { "claude-sonnet-5": { input: 300_000 } },
+		});
+		expect(limitOverridesFor(s, "claude-sonnet-5-20260101")).toEqual({ input: 300_000 });
+		const own = settings({ ...s, modelTokenLimits: { ...s.modelTokenLimits, "claude-sonnet-5-20260101": { output: 9_000 } } });
+		expect(limitOverridesFor(own, "claude-sonnet-5-20260101")).toEqual({ output: 9_000 });
+		expect(tokenLimitKey(s, "claude-sonnet-5-20260101")).toBe("claude-sonnet-5");
+		expect(tokenLimitKey(own, "claude-sonnet-5-20260101")).toBe("claude-sonnet-5-20260101");
+		expect(tokenLimitKey(settings(), "claude-sonnet-5-20260101")).toBe("claude-sonnet-5-20260101");
+	});
+	it("gives a dated id its undated built-in defaults when the list has no sizes", () => {
+		const dated = { fetchedAt: at, models: [{ id: "claude-haiku-4-5-20251001", displayName: "Claude Haiku 4.5" }] };
+		const s = settings({ ...keys, providerModels: { anthropic: dated } });
+		expect(modelDefaultsFor(s, "claude-haiku-4-5-20251001")).toEqual(modelDefaultsFor(settings(), "claude-haiku-4-5"));
 	});
 	it("falls back to the same provider's first entry when the saved model is gone", () => {
 		const s = settings({ ...keys, selectedModel: "claude-sonnet-5", providerModels: { anthropic } });

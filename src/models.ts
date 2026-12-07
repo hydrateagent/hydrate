@@ -6,7 +6,7 @@ import type { PlanModel } from "./agent/llm/planModels";
 import { customModelId, isCustomModel, normalizeBaseUrl, providerOf } from "./agent/llm/providers";
 import type { CatalogModel } from "./agent/llm/modelLists";
 import { CATALOG_PROVIDERS, type CatalogProvider, type ProviderModels } from "./modelCatalog";
-import { getModelDefaults, type TokenLimitOverrides, type TokenLimits } from "./modelLimits";
+import { getModelDefaults, undatedId, type TokenLimitOverrides, type TokenLimits } from "./modelLimits";
 
 // Current picker models. normalizeSettings upgrades saved legacy IDs to these.
 export const ALLOWED_MODELS = [
@@ -123,7 +123,8 @@ function savedProvider(id: string): string | null {
 }
 
 /**
- * The saved model if the picker offers it; otherwise the first entry of the
+ * The saved model if the picker offers it; otherwise the listed dated id
+ * (`<saved>-YYYYMMDD`) of a saved undated id; otherwise the first entry of the
  * same provider, else gpt-6-luna, else the first entry. While the plan list is empty, a saved gpt id is kept and any
  * other unknown id becomes gpt-6-luna, so the chat never moves to another
  * provider; the plan's token keeper then reports that sign-in is needed.
@@ -131,6 +132,8 @@ function savedProvider(id: string): string | null {
 export function validSelectedModel(s: ModelSettings): string {
 	const options = modelOptions(s);
 	if (options.some((o) => o.id === s.selectedModel)) return s.selectedModel;
+	const dated = options.find((o) => undatedId(o.id) === s.selectedModel);
+	if (dated) return dated.id;
 	if (planListEmpty(s)) return isOpenai(s.selectedModel) ? s.selectedModel : DEFAULT_MODEL;
 	// A custom model that is gone falls to the default, never to a different custom model.
 	const saved = savedProvider(s.selectedModel);
@@ -161,9 +164,15 @@ function catalogLimits(s: ModelSettings, id: string): TokenLimitOverrides | unde
 	};
 }
 
+/** The modelTokenLimits key holding a model's overrides: the id, else its undated id when only that has overrides. */
+export function tokenLimitKey(s: ModelSettings, id: string): string {
+	const undated = undatedId(id);
+	return !s.modelTokenLimits[id] && s.modelTokenLimits[undated] ? undated : id;
+}
+
 /** The user's overrides; the plan model's, catalog model's or custom model's sizes fill any limit the user left unset. */
 export function limitOverridesFor(s: ModelSettings, id: string): TokenLimitOverrides | undefined {
-	const user = s.modelTokenLimits[id];
+	const user = s.modelTokenLimits[tokenLimitKey(s, id)];
 	if (isCustomModel(id)) return { ...customDefaults(s), ...user };
 	const window = planWindow(s, id);
 	const sized = window === undefined ? catalogLimits(s, id) : { input: window };

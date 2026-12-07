@@ -24,21 +24,34 @@ describe("parseOpenaiModels", () => {
 	});
 	it("drops inline examples", () => {
 		const j = {
-			data: ["gpt-4o-audio-preview", "gpt-6-sol-2026-09-01", "gpt-4o-search-preview", "gpt-3.5-turbo-instruct", "o3", "gpt-ok"].map(
+			data: ["gpt-6-audio-preview", "gpt-6-sol-2026-09-01", "gpt-6-search-preview", "gpt-6-instruct", "o3", "gpt-6-ok"].map(
 				(id) => ({ id, created: 1 }),
 			),
 		};
-		expect(ids(parseOpenaiModels(j))).toEqual(["gpt-ok"]);
+		expect(ids(parseOpenaiModels(j))).toEqual(["gpt-6-ok"]);
 	});
 	it("orders newest created first", () => {
 		const j = {
 			data: [
-				{ id: "gpt-a", created: 1 },
-				{ id: "gpt-b", created: 3 },
-				{ id: "gpt-c", created: 2 },
+				{ id: "gpt-6-a", created: 1 },
+				{ id: "gpt-6-b", created: 3 },
+				{ id: "gpt-6-c", created: 2 },
 			],
 		};
-		expect(ids(parseOpenaiModels(j))).toEqual(["gpt-b", "gpt-c", "gpt-a"]);
+		expect(ids(parseOpenaiModels(j))).toEqual(["gpt-6-b", "gpt-6-c", "gpt-6-a"]);
+	});
+	it("keeps only gpt-5 and newer", () => {
+		for (const id of ["gpt-4o", "gpt-4.1", "gpt-4.1-mini", "gpt-4-turbo", "gpt-4", "gpt-3.5-turbo"]) {
+			expect(ids(out)).not.toContain(id);
+		}
+		expect(ids(out)).toContain("gpt-5");
+		const j = { data: ["gpt-5", "gpt-5.4-mini", "gpt-6", "gpt-7.1", "gpt-10", "gpt-4o", "gpt-x"].map((id) => ({ id, created: 1 })) };
+		expect(ids(parseOpenaiModels(j))).toEqual(["gpt-5", "gpt-5.4-mini", "gpt-6", "gpt-7.1", "gpt-10"]);
+	});
+	it("drops live (voice) ids", () => {
+		expect(ids(out)).not.toContain("gpt-live-2");
+		expect(ids(out)).not.toContain("gpt-live-2-mini");
+		expect(ids(parseOpenaiModels({ data: [{ id: "gpt-6-live", created: 1 }] }))).toEqual([]);
 	});
 });
 
@@ -92,6 +105,34 @@ describe("parseGoogleModels", () => {
 			expect(id).toMatch(/^gemini-/);
 			expect(id).not.toMatch(/embedding|image|tts|live|audio|transcribe/);
 		}
+	});
+	it("drops nano-banana, robotics and computer-use ids", () => {
+		for (const id of [
+			"gemini-3.8-flash-nano-banana-preview",
+			"gemini-robotics-er-1.5-preview",
+			"gemini-2.5-computer-use-preview-10-2025",
+		]) {
+			expect(ids(models)).not.toContain(id);
+		}
+	});
+	it("orders newest version first, ties in server order, unversioned aliases last", () => {
+		const list = ids(models);
+		const at = (id: string) => list.indexOf(id);
+		expect(list[0]).toBe("gemini-4-pro-preview");
+		expect(at("gemini-3.8-flash")).toBeLessThan(at("gemini-3.7-flash"));
+		expect(at("gemini-3.5-flash")).toBeLessThan(at("gemini-3.1-pro-preview"));
+		expect(at("gemini-3.1-pro-preview")).toBeLessThan(at("gemini-3.1-pro-preview-customtools"));
+		expect(at("gemini-3.1-flash-lite")).toBeLessThan(at("gemini-3-flash-preview"));
+		expect(at("gemini-3-flash-preview")).toBeLessThan(at("gemini-2.5-flash"));
+		expect(list.at(-1)).toBe("gemini-flash-latest");
+		const gc = ["generateContent"];
+		const r = parseGoogleModels({
+			models: ["gemini-2.5-pro", "gemini-pro-latest", "gemini-3.10-flash", "gemini-3.9-flash", "gemini-4-flash"].map((n) => ({
+				name: `models/${n}`,
+				supportedGenerationMethods: gc,
+			})),
+		});
+		expect(ids(r.models)).toEqual(["gemini-4-flash", "gemini-3.10-flash", "gemini-3.9-flash", "gemini-2.5-pro", "gemini-pro-latest"]);
 	});
 	it("drops inline examples and returns the token", () => {
 		const gc = ["generateContent"];
@@ -151,6 +192,17 @@ describe("fetchModelList", () => {
 		expect(h["x-api-key"]).toBe("ak");
 		expect(h["anthropic-version"]).toBe("2023-06-01");
 		expect(calls[0][1].signal).toBeInstanceOf(AbortSignal);
+	});
+	it("Google: orders newest version first across pages", async () => {
+		const gc = ["generateContent"];
+		const f = vi
+			.fn()
+			.mockResolvedValueOnce(
+				reply({ models: [{ name: "models/gemini-2.5-flash", supportedGenerationMethods: gc }], nextPageToken: "t2" }),
+			)
+			.mockResolvedValueOnce(reply({ models: [{ name: "models/gemini-4-pro", supportedGenerationMethods: gc }] }));
+		const list = await fetchModelList("google", "gk", f as unknown as typeof fetch);
+		expect(ids(list)).toEqual(["gemini-4-pro", "gemini-2.5-flash"]);
 	});
 	it("Google: header key, no key in URL, follows pages", async () => {
 		const gc = ["generateContent"];

@@ -44,15 +44,30 @@ export const FALLBACK_TOKEN_LIMITS: TokenLimits = {
 export const OUTPUT_LIMIT_RANGE = { min: 256, max: 131_072 };
 export const INPUT_LIMIT_RANGE = { min: 4_096, max: 2_000_000 };
 
-// ChatGPT plan models arrive from the server under slugs this table does
-// not know; an unknown gpt- slug takes the gpt-6-sol limits.
+// ChatGPT plan models and the OpenAI model list carry slugs this table does
+// not know; an unknown gpt-6 or newer slug takes the gpt-6-sol limits, an
+// older one the fallback.
 const UNKNOWN_GPT_LIMITS_FROM = "gpt-6-sol";
+const UNKNOWN_GPT_MIN_MAJOR = 6;
 
-/** Per-model defaults, used for settings UI placeholders. */
+const DATE_SUFFIX = /-\d{8}$/;
+
+/** The major version of a `gpt-<n>` id, or null when the id carries none. */
+export function gptMajor(id: string): number | null {
+	const m = /^gpt-(\d+)/.exec(id);
+	return m ? Number(m[1]) : null;
+}
+
+/** The id without a trailing `-YYYYMMDD` date (`claude-haiku-4-5-20251001` ⇒ `claude-haiku-4-5`). */
+export function undatedId(id: string): string {
+	return id.replace(DATE_SUFFIX, "");
+}
+
+/** Per-model defaults, used for settings UI placeholders. A dated id matches its undated entry. */
 export function getModelDefaults(model: string): TokenLimits {
-	const known = MODEL_TOKEN_LIMITS[model];
+	const known = MODEL_TOKEN_LIMITS[model] ?? MODEL_TOKEN_LIMITS[undatedId(model)];
 	if (known) return known;
-	if (model.startsWith("gpt-")) return MODEL_TOKEN_LIMITS[UNKNOWN_GPT_LIMITS_FROM];
+	if ((gptMajor(model) ?? 0) >= UNKNOWN_GPT_MIN_MAJOR) return MODEL_TOKEN_LIMITS[UNKNOWN_GPT_LIMITS_FROM];
 	return FALLBACK_TOKEN_LIMITS;
 }
 

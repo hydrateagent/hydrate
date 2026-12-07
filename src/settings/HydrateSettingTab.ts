@@ -9,7 +9,8 @@ import {
 } from "obsidian";
 import HydratePlugin from "../main"; // Corrected path & ADDED IMPORTS
 import { INPUT_LIMIT_RANGE, OUTPUT_LIMIT_RANGE } from "../modelLimits";
-import { modelDefaultsFor, modelOptions, type OpenaiSource } from "../models";
+import { modelDefaultsFor, modelOptions, tokenLimitKey, type OpenaiSource } from "../models";
+import { bindContextWindowInput } from "./contextWindowField";
 import { revoke } from "../agent/llm/chatgptAuth";
 import { signInWithChatgpt } from "../agent/llm/chatgptSignIn";
 import { hasCatalogKey, openaiSourceRefreshNeeded } from "../modelCatalog";
@@ -217,8 +218,9 @@ export class HydrateSettingTab extends PluginSettingTab {
 	): void {
 		const { key, name, range, defaultValue } = opts;
 		const selectedModel = this.plugin.getSelectedModel();
-		const current =
-			this.plugin.settings.modelTokenLimits[selectedModel]?.[key];
+		// Overrides saved under a model's undated id apply to its dated id.
+		const limitKey = tokenLimitKey(this.plugin.settings, selectedModel);
+		const current = this.plugin.settings.modelTokenLimits[limitKey]?.[key];
 
 		new Setting(containerEl)
 			.setName(name)
@@ -231,9 +233,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						const trimmed = value.trim();
 						const overridesForModel = {
-							...(this.plugin.settings.modelTokenLimits[
-								selectedModel
-							] ?? {}),
+							...(this.plugin.settings.modelTokenLimits[limitKey] ?? {}),
 						};
 
 						if (trimmed === "") {
@@ -256,13 +256,9 @@ export class HydrateSettingTab extends PluginSettingTab {
 						}
 
 						if (Object.keys(overridesForModel).length === 0) {
-							delete this.plugin.settings.modelTokenLimits[
-								selectedModel
-							];
+							delete this.plugin.settings.modelTokenLimits[limitKey];
 						} else {
-							this.plugin.settings.modelTokenLimits[
-								selectedModel
-							] = overridesForModel;
+							this.plugin.settings.modelTokenLimits[limitKey] = overridesForModel;
 						}
 						await this.plugin.saveSettings();
 					});
@@ -491,23 +487,15 @@ export class HydrateSettingTab extends PluginSettingTab {
 				"Tokens the model accepts at once. Ollama defaults to a small window unless you raise it on the server.",
 			)
 			.addText((text) => {
-				text.setPlaceholder("32768")
-					.setValue(String(settings.customContextWindow))
-					.onChange(async (value) => {
-						const parsed = Number(value.trim());
-						if (
-							!Number.isInteger(parsed) ||
-							parsed < INPUT_LIMIT_RANGE.min ||
-							parsed > INPUT_LIMIT_RANGE.max
-						) {
-							new Notice(
-								`Context window must be a whole number between ${INPUT_LIMIT_RANGE.min.toLocaleString()} and ${INPUT_LIMIT_RANGE.max.toLocaleString()}.`,
-							);
-							return;
-						}
-						settings.customContextWindow = parsed;
+				text.setPlaceholder("32768").setValue(String(settings.customContextWindow));
+				bindContextWindowInput(text.inputEl, {
+					current: () => settings.customContextWindow,
+					save: async (window) => {
+						settings.customContextWindow = window;
 						await save();
-					});
+					},
+					notify: (message) => new Notice(message),
+				});
 				text.inputEl.type = "number";
 				text.inputEl.min = String(INPUT_LIMIT_RANGE.min);
 			});

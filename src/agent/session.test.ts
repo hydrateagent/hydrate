@@ -293,11 +293,25 @@ describe("AgentSession", () => {
 			doStream: async () => ({ stream: convertArrayToReadableStream(stepChunks({ text: "- did things" }) as never[]) }),
 		});
 		const { store, deps } = setup({ model, summarizer, overrides: { input: 40_000, output: 1_000 } });
-		deps.defaultOutput = (id) => (id === "gpt-6-luna" ? 4_096 : undefined);
+		deps.modelDefaults = (id) => (id === "gpt-6-luna" ? { input: 1_050_000, output: 4_096 } : undefined);
 		await seed(store, "ac2", heavyHistory(10), { lastUsage: { inputTokens: 39_000, outputTokens: 0 } });
 		const s = await AgentSession.open(deps, "ac2", {});
 		await s.send({ text: "continue" }, hooks().h, signal());
 		expect(summarizer.doStreamCalls[0].maxOutputTokens).toBe(4_096);
+	});
+
+	it("uses a listed model's window above the built-in fallback without compacting early", async () => {
+		const model = scripted([{ text: "ok" }]);
+		const summarizer = new MockLanguageModelV4({
+			doStream: async () => ({ stream: convertArrayToReadableStream(stepChunks({ text: "- did things" }) as never[]) }),
+		});
+		const sizes = { input: 1_000_000, output: 128_000 };
+		const { store, deps } = setup({ model, summarizer, modelId: "claude-opus-6", overrides: sizes });
+		deps.modelDefaults = (id) => (id === "claude-opus-6" ? sizes : undefined);
+		await seed(store, "cw", heavyHistory(10), { lastUsage: { inputTokens: 300_000, outputTokens: 0 } });
+		const s = await AgentSession.open(deps, "cw", {});
+		await s.send({ text: "continue" }, hooks().h, signal());
+		expect(summarizer.doStreamCalls).toHaveLength(0);
 	});
 
 	it("autocompact replaces history with summary", async () => {

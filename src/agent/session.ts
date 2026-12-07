@@ -1,7 +1,7 @@
 import { streamText, type ModelMessage, type UserContent } from "ai";
 import type { BackendToolCall, ContextStatus, ToolResult } from "../components/HydrateView/backendTypes";
 import type { MCPToolSchemaWithMetadata } from "../mcp/MCPServerManager";
-import { getModelDefaults, type TokenLimitOverrides } from "../modelLimits";
+import { getModelDefaults, type TokenLimitOverrides, type TokenLimits } from "../modelLimits";
 import { compactMessages, CompactionError } from "./context/compactor";
 import { microcompact } from "./context/microcompact";
 import { calculateContextStatus, estimateMessagesTokens } from "./context/tokens";
@@ -38,8 +38,8 @@ export interface SessionDeps {
 	keys: () => ApiKeys;
 	modelId: () => string;
 	limitOverrides: (modelId: string) => TokenLimitOverrides | undefined;
-	/** A model's default output limit, catalog sizes included; absent means the built-in table. */
-	defaultOutput?: (modelId: string) => number | undefined;
+	/** A model's own token limits, plan and model-list sizes included; absent means the built-in table. */
+	modelDefaults?: (modelId: string) => TokenLimits | undefined;
 	mcpTools: () => MCPToolSchemaWithMetadata[];
 	/** False drops the image tools for that model; absent means every model sees images. */
 	supportsImages?: (modelId: string) => boolean;
@@ -189,7 +189,7 @@ export class AgentSession {
 				system: prompt,
 				prompt: transcript,
 				// A custom model has no built-in limits: use the configured ones; a listed model uses its catalog size.
-				maxOutputTokens: isCustomModel(id) ? resolveContextLimits(id, overrides).output : deps.defaultOutput?.(id) ?? getModelDefaults(id).output,
+				maxOutputTokens: isCustomModel(id) ? resolveContextLimits(id, overrides).output : (deps.modelDefaults?.(id) ?? getModelDefaults(id)).output,
 				abortSignal: sig,
 				providerOptions: providerOptionsFor(id, { plan: usesPlan(id, keys) }),
 				maxRetries: 2,
@@ -200,7 +200,7 @@ export class AgentSession {
 
 		for (;;) {
 			if (signal.aborted) return abort();
-			const limits = resolveContextLimits(modelId, overrides);
+			const limits = resolveContextLimits(modelId, overrides, deps.modelDefaults?.(modelId));
 			const meta = this.record.contextMeta;
 
 			// Context passes work on a copy, committed only when the step succeeds.

@@ -473,7 +473,7 @@ export class HydrateView extends ItemView {
 			keys: () => plugin.keys(),
 			modelId: () => plugin.getSelectedModel(),
 			limitOverrides: (modelId) => limitOverridesFor(plugin.settings, modelId),
-			defaultOutput: (modelId) => modelDefaultsFor(plugin.settings, modelId).output,
+			modelDefaults: (modelId) => modelDefaultsFor(plugin.settings, modelId),
 			supportsImages: (modelId) => customImageRefusal(plugin.settings, modelId) === null,
 			mcpTools: () => {
 				if (!plugin.mcpManager) return [];
