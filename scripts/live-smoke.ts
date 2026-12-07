@@ -14,7 +14,12 @@
  *
  * With --chatgpt only the plan run happens: it uses the first model the plan lists and the same checks.
  * Tokens are never printed.
+ *
+ * Env for --chatgpt: CHATGPT_CLIENT_ID (an issued oaiapp_… id) and CHATGPT_HOST_ID reuse an earlier
+ * registration. Without them, each run registers a new "Hydrate" app in ChatGPT's connected apps.
+ * The run prints the issued client id and host id (they are not secrets) so you can set them next time.
  */
+import "./nodeWindowShim";
 import { execFile } from "node:child_process";
 import type { LanguageModel } from "ai";
 import { AgentSession, type SessionHooks } from "../src/agent/session";
@@ -202,10 +207,12 @@ function openBrowser(url: string): void {
 async function runChatgpt(): Promise<boolean> {
 	let session: ChatgptSession | null = null;
 	console.log("Signing in with ChatGPT. Finish in the browser (5 minute limit).");
-	session = await signInWithChatgpt(
-		{ fetchImpl: fetch, openBrowser, saved: { clientId: null, hostId: newHostId() } },
-		AbortSignal.timeout(5 * 60_000),
-	);
+	const saved = {
+		clientId: process.env.CHATGPT_CLIENT_ID || null,
+		hostId: process.env.CHATGPT_HOST_ID || newHostId(),
+	};
+	session = await signInWithChatgpt({ fetchImpl: fetch, openBrowser, saved }, AbortSignal.timeout(5 * 60_000));
+	console.log(`CHATGPT_CLIENT_ID=${session.clientId} CHATGPT_HOST_ID=${session.hostId}`);
 	const keeper = new TokenKeeper(
 		fetch,
 		() => session,
