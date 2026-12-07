@@ -10,13 +10,19 @@ const toolResult = (id: string, value: string): ModelMessage => ({
 	content: [{ type: "tool-result", toolCallId: id, toolName: "readFile", output: { type: "text", value } }],
 });
 
+const partsOf = (m: ModelMessage): { providerOptions?: unknown; [k: string]: unknown }[] =>
+	m.content as unknown as { providerOptions?: unknown; [k: string]: unknown }[];
+
 // Every anthropic.cacheControl / cache_control in the output: message-level and part-level.
 function breakpoints(messages: ModelMessage[]): { index: number; part: number | null }[] {
 	const found: { index: number; part: number | null }[] = [];
-	const has = (po: any) => po?.anthropic?.cacheControl !== undefined || po?.anthropic?.cache_control !== undefined;
+	const has = (po: unknown) => {
+		const a = (po as { anthropic?: Record<string, unknown> } | undefined)?.anthropic;
+		return a?.cacheControl !== undefined || a?.cache_control !== undefined;
+	};
 	messages.forEach((m, index) => {
 		if (has(m.providerOptions)) found.push({ index, part: null });
-		if (Array.isArray(m.content)) (m.content as any[]).forEach((p, part) => has(p.providerOptions) && found.push({ index, part }));
+		if (Array.isArray(m.content)) partsOf(m).forEach((p, part) => has(p.providerOptions) && found.push({ index, part }));
 	});
 	return found;
 }
@@ -65,7 +71,7 @@ describe("annotateCacheBreakpoints", () => {
 			toolResult("c1", "file body"),
 		];
 		const out = annotateCacheBreakpoints(msgs);
-		expect((out[3].content as any[])[0].providerOptions).toEqual({ anthropic: { cacheControl: EPHEMERAL } });
+		expect(partsOf(out[3])[0].providerOptions).toEqual({ anthropic: { cacheControl: EPHEMERAL } });
 		expect(out[3].providerOptions).toBeUndefined();
 		expect(breakpoints(out)).toEqual([
 			{ index: 0, part: null },
@@ -159,7 +165,7 @@ describe("annotateCacheBreakpoints", () => {
 			{ index: 2, part: 0 },
 		]);
 		// the user part keeps no leftover providerOptions
-		expect((out[1].content as any[])[0].providerOptions).toBeUndefined();
+		expect(partsOf(out[1])[0].providerOptions).toBeUndefined();
 	});
 
 	it("also strips snake_case cache_control and message-level stale breakpoints", () => {
@@ -173,7 +179,7 @@ describe("annotateCacheBreakpoints", () => {
 			{ index: 0, part: null },
 			{ index: 2, part: 0 },
 		]);
-		expect((out[0].providerOptions as any).anthropic.cache_control).toBeUndefined();
+		expect((out[0].providerOptions as { anthropic: Record<string, unknown> }).anthropic.cache_control).toBeUndefined();
 	});
 
 	it("preserves other providerOptions keys", () => {
@@ -185,7 +191,7 @@ describe("annotateCacheBreakpoints", () => {
 			},
 		]);
 		expect(out[0].providerOptions).toEqual({ openai: { x: 1 }, anthropic: { other: true, cacheControl: EPHEMERAL } });
-		expect((out[1].content as any[])[0].providerOptions).toEqual({
+		expect(partsOf(out[1])[0].providerOptions).toEqual({
 			openai: { y: 2 },
 			anthropic: { z: 3, cacheControl: EPHEMERAL },
 		});
@@ -209,8 +215,8 @@ describe("annotateCacheBreakpoints", () => {
 			{ role: "system", content: "sys" },
 			{ role: "user", content: [{ type: "text", text: "look" }, image] },
 		]);
-		expect((out[1].content as any[])[1]).toEqual(image);
-		expect((out[1].content as any[])[0].providerOptions).toEqual({ anthropic: { cacheControl: EPHEMERAL } });
+		expect(partsOf(out[1])[1]).toEqual(image);
+		expect(partsOf(out[1])[0].providerOptions).toEqual({ anthropic: { cacheControl: EPHEMERAL } });
 	});
 
 	it("annotates the last non-empty text part when a message has several", () => {

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "./**/*.test.{ts,tsx}";
 @import "./hydrate-styles.css";
 
 .hydrate-context-meter {

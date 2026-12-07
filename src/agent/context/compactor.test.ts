@@ -67,7 +67,7 @@ describe("compactMessages", () => {
 
 	it("wraps summarizer failure as CompactionError with cause", async () => {
 		const boom = new Error("provider down");
-		const err = await compactMessages(history(10), async () => { throw boom; }, signal()).catch((e) => e);
+		const err = await compactMessages(history(10), async () => { throw boom; }, signal()).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(CompactionError);
 		expect((err as { cause?: unknown }).cause).toBe(boom);
 	});
@@ -78,7 +78,7 @@ describe("compactMessages", () => {
 
 	it("rethrows an abort from summarize as-is", async () => {
 		const abort = new DOMException("Aborted", "AbortError");
-		const err = await compactMessages(history(10), async () => { throw abort; }, signal()).catch((e) => e);
+		const err = await compactMessages(history(10), async () => { throw abort; }, signal()).catch((e: unknown) => e);
 		expect(err).toBe(abort);
 		expect(err).not.toBeInstanceOf(CompactionError);
 	});
@@ -87,8 +87,8 @@ describe("compactMessages", () => {
 		const ac = new AbortController();
 		ac.abort();
 		const summarize = fake();
-		const err = await compactMessages(history(10), summarize, ac.signal).catch((e) => e);
-		expect(err.name).toBe("AbortError");
+		const err = await compactMessages(history(10), summarize, ac.signal).catch((e: unknown) => e);
+		expect((err as Error).name).toBe("AbortError");
 		expect(err).not.toBeInstanceOf(CompactionError);
 		expect(summarize).not.toHaveBeenCalled();
 	});

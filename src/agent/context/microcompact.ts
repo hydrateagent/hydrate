@@ -15,27 +15,39 @@ export const CLEARABLE_TOOLS: ReadonlySet<string> = new Set([
 const KEEP_RECENT_TOOL_RESULTS = 3;
 
 type ToolMessage = Extract<ModelMessage, { role: "tool" }>;
-type ToolResultPart = ToolMessage["content"][number];
 
 const isToolMessage = (m: ModelMessage): boolean => m.role === "tool";
 
-function resultParts(m: ModelMessage): any[] {
-	return Array.isArray(m.content) ? (m.content as any[]).filter((p) => p?.type === "tool-result") : [];
+type Loose = Record<string, unknown>;
+
+const asLoose = (v: unknown): Loose | null =>
+	v !== null && typeof v === "object" ? (v as Loose) : null;
+
+function resultParts(m: ModelMessage): Loose[] {
+	const content: unknown = m.content;
+	if (!Array.isArray(content)) return [];
+	const parts: Loose[] = [];
+	for (const raw of content as unknown[]) {
+		const p = asLoose(raw);
+		if (p?.type === "tool-result") parts.push(p);
+	}
+	return parts;
 }
 
 // Mirrors Python: strings are skipped when already the placeholder or no longer
 // than it (character length); structured (list) content is always clearable.
-function worthClearing(output: any): boolean {
+function worthClearing(output: unknown): boolean {
 	const placeholder = CONTRACT.notices.clearedToolResult;
-	if (!output || typeof output !== "object") return false;
-	switch (output.type) {
+	const o = asLoose(output);
+	if (!o) return false;
+	switch (o.type) {
 		case "text":
 		case "error-text":
-			if (typeof output.value !== "string") return false;
-			return output.value !== placeholder && output.value.length > placeholder.length;
+			if (typeof o.value !== "string") return false;
+			return o.value !== placeholder && o.value.length > placeholder.length;
 		case "json":
 		case "error-json":
-			return (JSON.stringify(output.value) ?? "").length > placeholder.length;
+			return (JSON.stringify(o.value) ?? "").length > placeholder.length;
 		case "content":
 			return true;
 		default:
@@ -61,12 +73,12 @@ export function microcompact(messages: ModelMessage[]): { messages: ModelMessage
 		if (protectedIdx.has(i)) continue;
 		const msg = out[i];
 		const parts = resultParts(msg);
-		const clearable = parts.filter((p) => CLEARABLE_TOOLS.has(p.toolName) && worthClearing(p.output));
+		const clearable = parts.filter((p) => typeof p.toolName === "string" && CLEARABLE_TOOLS.has(p.toolName) && worthClearing(p.output));
 		if (clearable.length === 0) continue;
 		clearedTokens += estimateMessagesTokens([msg]);
 		out[i] = {
 			...msg,
-			content: (msg.content as any[]).map((p) =>
+			content: (msg.content as unknown as Loose[]).map((p) =>
 				clearable.includes(p)
 					? { ...p, output: { type: "text", value: CONTRACT.notices.clearedToolResult } }
 					: p,

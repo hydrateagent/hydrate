@@ -21,7 +21,7 @@ const history = (n: number, tool = "readFile"): ModelMessage[] => [
 	...Array.from({ length: n }, (_, i) => round(i, tool)).flat(),
 ];
 const outputs = (msgs: ModelMessage[]) =>
-	msgs.filter((m) => m.role === "tool").map((m) => (m.content as any[])[0].output);
+	msgs.filter((m) => m.role === "tool").map((m) => (m.content as unknown as { output: { value?: unknown } }[])[0].output);
 
 describe("microcompact", () => {
 	it("exposes the clearable tool set", () => {
@@ -110,7 +110,7 @@ describe("microcompact", () => {
 		];
 		for (let i = 0; i < 4; i++) msgs.push(...round(i));
 		const { messages, clearedTokens } = microcompact(msgs);
-		expect((messages[3].content as any[])[0].output).toEqual(CLEARED);
+		expect((messages[3].content as unknown as { output: unknown }[])[0].output).toEqual(CLEARED);
 		expect(clearedTokens).toBeGreaterThanOrEqual(1000);
 	});
 });

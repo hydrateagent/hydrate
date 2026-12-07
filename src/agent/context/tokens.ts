@@ -20,30 +20,39 @@ function estimateJson(value: unknown): number {
 	return estimateTokens(JSON.stringify(value) ?? "");
 }
 
-function estimateToolOutput(output: any): number {
-	if (!output || typeof output !== "object") return 0;
-	switch (output.type) {
+type Loose = Record<string, unknown>;
+
+const asLoose = (v: unknown): Loose | null =>
+	v !== null && typeof v === "object" ? (v as Loose) : null;
+
+const asString = (v: unknown): string => (typeof v === "string" ? v : "");
+
+function estimateToolOutput(output: unknown): number {
+	const o = asLoose(output);
+	if (!o) return 0;
+	switch (o.type) {
 		case "text":
 		case "error-text":
-			return estimateTokens(output.value ?? "");
+			return estimateTokens(asString(o.value));
 		case "json":
 		case "error-json":
-			return estimateJson(output.value);
+			return estimateJson(o.value);
 		case "execution-denied":
-			return estimateTokens(output.reason ?? "");
+			return estimateTokens(asString(o.reason));
 		case "content":
-			return Array.isArray(output.value)
-				? (output.value as any[]).reduce((sum, item) => sum + estimateContentItem(item), 0)
+			return Array.isArray(o.value)
+				? (o.value as unknown[]).reduce<number>((sum, item) => sum + estimateContentItem(item), 0)
 				: 0;
 		default:
 			return 0;
 	}
 }
 
-function estimateContentItem(item: any): number {
-	switch (item?.type) {
+function estimateContentItem(item: unknown): number {
+	const i = asLoose(item);
+	switch (i?.type) {
 		case "text":
-			return estimateTokens(item.text ?? "");
+			return estimateTokens(asString(i?.text));
 		case "image-data":
 		case "image-url":
 		case "image-file-id":
@@ -54,25 +63,26 @@ function estimateContentItem(item: any): number {
 		case "file-url":
 		case "file-id":
 		case "file-reference":
-			return isImageMedia(item.mediaType) ? IMAGE_TOKEN_ESTIMATE : 0;
+			return isImageMedia(i?.mediaType) ? IMAGE_TOKEN_ESTIMATE : 0;
 		default:
 			return 0;
 	}
 }
 
-function estimatePart(part: any): number {
-	switch (part?.type) {
+function estimatePart(part: unknown): number {
+	const p = asLoose(part);
+	switch (p?.type) {
 		case "text":
 		case "reasoning":
-			return estimateTokens(part.text ?? "");
+			return estimateTokens(asString(p?.text));
 		case "image":
 			return IMAGE_TOKEN_ESTIMATE;
 		case "file":
-			return isImageMedia(part.mediaType) ? IMAGE_TOKEN_ESTIMATE : 0;
+			return isImageMedia(p?.mediaType) ? IMAGE_TOKEN_ESTIMATE : 0;
 		case "tool-call":
-			return estimateTokens((part.toolName ?? "") + (JSON.stringify(part.input) ?? ""));
+			return estimateTokens(asString(p?.toolName) + (JSON.stringify(p?.input) ?? ""));
 		case "tool-result":
-			return estimateToolOutput(part.output);
+			return estimateToolOutput(p?.output);
 		default:
 			return 0;
 	}
@@ -81,7 +91,7 @@ function estimatePart(part: any): number {
 function estimateMessageTokens(message: ModelMessage): number {
 	const content: unknown = message.content;
 	if (typeof content === "string") return estimateTokens(content);
-	if (Array.isArray(content)) return content.reduce((sum, p) => sum + estimatePart(p), 0);
+	if (Array.isArray(content)) return (content as unknown[]).reduce<number>((sum, p) => sum + estimatePart(p), 0);
 	return 0;
 }
 

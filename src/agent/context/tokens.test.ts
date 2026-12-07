@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { ModelMessage } from "ai";
+import type { ModelMessage, ToolResultPart } from "ai";
 import { describe, expect, it } from "vitest";
 import { resolveContextLimits } from "../limits";
 import { calculateContextStatus, estimateMessagesTokens, estimateTokens } from "./tokens";
@@ -62,7 +62,7 @@ describe("estimateMessagesTokens", () => {
 	});
 
 	it("counts tool-result text, json, error and content outputs", () => {
-		const mk = (output: any): ModelMessage => ({
+		const mk = (output: ToolResultPart["output"]): ModelMessage => ({
 			role: "tool",
 			content: [{ type: "tool-result", toolCallId: "t1", toolName: "x", output }],
 		});

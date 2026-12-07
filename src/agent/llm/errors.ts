@@ -73,7 +73,7 @@ export function classifyProviderError(err: unknown): ProviderErrorInfo {
 	} else if (inner instanceof Error) {
 		text = inner.message;
 	} else {
-		text = String(inner ?? "");
+		text = typeof inner === "string" ? inner : JSON.stringify(inner) ?? "";
 	}
 	const lowered = text.toLowerCase();
 

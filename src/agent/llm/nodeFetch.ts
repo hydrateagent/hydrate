@@ -36,20 +36,20 @@ export function createNodeFetch(opts: NodeFetchOptions = {}): typeof fetch {
 		input: RequestInfo | URL,
 		init?: RequestInit,
 	): Promise<Response> {
-		const isRequest = typeof Request !== "undefined" && input instanceof Request;
+		const request = typeof Request !== "undefined" && input instanceof Request ? input : undefined;
 		const url = new URL(
-			isRequest ? (input as Request).url : String(input instanceof URL ? input.href : input),
+			request ? request.url : typeof input === "string" ? input : (input as URL).href,
 		);
 		if (url.protocol !== "http:" && url.protocol !== "https:") {
 			throw new TypeError(`nodeFetch: unsupported protocol ${url.protocol}`);
 		}
-		const method = (init?.method ?? (isRequest ? (input as Request).method : "GET")).toUpperCase();
-		const headers = new Headers(isRequest ? (input as Request).headers : undefined);
+		const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+		const headers = new Headers(request?.headers);
 		if (init?.headers) new Headers(init.headers).forEach((v, k) => headers.set(k, v));
 		const rawBody: unknown =
-			init?.body ?? (isRequest && (input as Request).body ? await (input as Request).arrayBuffer() : undefined);
+			init?.body ?? (request?.body ? await request.arrayBuffer() : undefined);
 		const body = await serializeBody(rawBody);
-		const signal = init?.signal ?? (isRequest ? (input as Request).signal : undefined);
+		const signal = init?.signal ?? request?.signal;
 
 		if (signal?.aborted) throw abortError();
 

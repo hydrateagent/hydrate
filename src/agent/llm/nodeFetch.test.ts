@@ -25,12 +25,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 describe("nodeFetch", () => {
 	it("streams chunks as they arrive", async () => {
 		let secondWritten = false;
-		const url = await start(async (_req, res) => {
+		const url = await start((_req, res) => {
 			res.writeHead(200, { "content-type": "text/plain" });
 			res.write("a");
-			await sleep(50);
-			secondWritten = true;
-			res.end("b");
+			void sleep(50).then(() => {
+				secondWritten = true;
+				res.end("b");
+			});
 		});
 		const res = await nodeFetch(url);
 		const reader = res.body!.getReader();
@@ -45,7 +46,7 @@ describe("nodeFetch", () => {
 	it("passes method, headers and body", async () => {
 		const url = await start((req, res) => {
 			const chunks: Buffer[] = [];
-			req.on("data", (c) => chunks.push(c));
+			req.on("data", (c: Buffer) => chunks.push(c));
 			req.on("end", () => {
 				res.writeHead(200, { "content-type": "application/json" });
 				res.end(
