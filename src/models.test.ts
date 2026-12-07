@@ -160,27 +160,29 @@ describe("customImageRefusal", () => {
 
 describe("catalog lists", () => {
 	const at = 1_000;
+	const keys = { openaiApiKey: "k", anthropicApiKey: "k", googleApiKey: "k" };
 	const anthropic = { fetchedAt: at, models: [{ id: "claude-opus-6", displayName: "Claude Opus 6" }] };
 
 	it("shows a saved Anthropic list instead of the built-in Claude ids", () => {
-		const ids = modelOptions(settings({ providerModels: { anthropic } })).map((o) => o.id);
+		const ids = modelOptions(settings({ ...keys, providerModels: { anthropic } })).map((o) => o.id);
 		expect(ids).toContain("claude-opus-6");
 		expect(ids.filter((id) => id.startsWith("claude-"))).toEqual(["claude-opus-6"]);
 		expect(ids).toContain("gemini-3.8-flash");
 	});
 	it("falls back to the built-in ids when a saved list is empty", () => {
-		const ids = modelOptions(settings({ providerModels: { anthropic: { fetchedAt: at, models: [] } } })).map((o) => o.id);
+		const ids = modelOptions(settings({ ...keys, providerModels: { anthropic: { fetchedAt: at, models: [] } } })).map((o) => o.id);
 		expect(ids).toEqual([...ALLOWED_MODELS]);
 	});
 	it("uses the OpenAI list only with the API key source", () => {
 		const openai = { fetchedAt: at, models: [{ id: "gpt-7", displayName: "gpt-7" }] };
-		expect(modelOptions(settings({ providerModels: { openai } }))[0]?.id).toBe("gpt-7");
-		const plan = modelOptions(settings({ openaiSource: "chatgptPlan", providerModels: { openai } }));
+		expect(modelOptions(settings({ ...keys, providerModels: { openai } }))[0]?.id).toBe("gpt-7");
+		const plan = modelOptions(settings({ ...keys, openaiSource: "chatgptPlan", providerModels: { openai } }));
 		expect(plan.map((o) => o.id)).not.toContain("gpt-7");
 		expect(plan[0]?.id).toBe("gpt-6.2-sol");
 	});
 	it("keeps the custom entry last", () => {
 		const s = settings({
+			...keys,
 			providerModels: { google: { fetchedAt: at, models: [{ id: "gemini-9", displayName: "Gemini 9" }] } },
 			customProviderEnabled: true,
 			customBaseUrl: "http://localhost:11434/v1",
@@ -190,6 +192,7 @@ describe("catalog lists", () => {
 	});
 	it("takes defaults and overrides from the catalog sizes before the built-in table", () => {
 		const s = settings({
+			...keys,
 			providerModels: {
 				anthropic: {
 					fetchedAt: at,
@@ -208,7 +211,22 @@ describe("catalog lists", () => {
 	});
 	it("ignores the OpenAI catalog sizes on the ChatGPT plan", () => {
 		const openai = { fetchedAt: at, models: [{ id: "gpt-7", displayName: "gpt-7", contextWindow: 999_999 }] };
-		const s = settings({ openaiSource: "chatgptPlan", providerModels: { openai } });
+		const s = settings({ ...keys, openaiSource: "chatgptPlan", providerModels: { openai } });
 		expect(modelDefaultsFor(s, "gpt-7").input).not.toBe(999_999);
+	});
+
+	it("uses a provider's list only while its key is set", () => {
+		const noKey = { ...keys, anthropicApiKey: "  " };
+		const opts = modelOptions(settings({ ...noKey, providerModels: { anthropic } })).map((o) => o.id);
+		expect(opts).not.toContain("claude-opus-6");
+		expect(opts).toContain("claude-haiku-4-5");
+		expect(modelDefaultsFor(settings({ ...noKey, providerModels: { anthropic: { fetchedAt: at, models: [{ id: "claude-opus-6", displayName: "x", contextWindow: 500_000 }] } } }), "claude-opus-6").input).not.toBe(500_000);
+	});
+	it("falls back to the same provider's first entry when the saved model is gone", () => {
+		const s = settings({ ...keys, selectedModel: "claude-sonnet-5", providerModels: { anthropic } });
+		expect(validSelectedModel(s)).toBe("claude-opus-6");
+		const g = settings({ ...keys, selectedModel: "gemini-old", providerModels: {} });
+		expect(validSelectedModel(g)).toBe("gemini-3.1-pro-preview");
+		expect(validSelectedModel(settings({ selectedModel: "mystery" }))).toBe("gpt-6-luna");
 	});
 });

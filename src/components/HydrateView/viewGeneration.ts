@@ -25,13 +25,14 @@ export async function generateViewText(
 ): Promise<string> {
 	const modelId = view.plugin.getSelectedModel();
 	const keys = view.plugin.keys();
+	// A custom or listed model carries its own output size; a built-in one keeps the default.
+	const overrides = limitOverridesFor(view.plugin.settings, modelId);
 	try {
 		return await generate({
 			modelId,
 			keys,
-			// A custom model has no built-in output limit: use the configured one.
-			...(isCustomModel(modelId)
-				? { maxOutputTokens: resolveContextLimits(modelId, limitOverridesFor(view.plugin.settings, modelId)).output }
+			...(overrides?.output !== undefined
+				? { maxOutputTokens: resolveContextLimits(modelId, overrides).output }
 				: {}),
 			system,
 			prompt,

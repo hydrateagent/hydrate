@@ -38,6 +38,8 @@ export interface SessionDeps {
 	keys: () => ApiKeys;
 	modelId: () => string;
 	limitOverrides: (modelId: string) => TokenLimitOverrides | undefined;
+	/** A model's default output limit, catalog sizes included; absent means the built-in table. */
+	defaultOutput?: (modelId: string) => number | undefined;
 	mcpTools: () => MCPToolSchemaWithMetadata[];
 	/** False drops the image tools for that model; absent means every model sees images. */
 	supportsImages?: (modelId: string) => boolean;
@@ -186,8 +188,8 @@ export class AgentSession {
 				model: getModel(id, keys),
 				system: prompt,
 				prompt: transcript,
-				// A custom model has no built-in limits: use the configured ones.
-				maxOutputTokens: isCustomModel(id) ? resolveContextLimits(id, overrides).output : getModelDefaults(id).output,
+				// A custom model has no built-in limits: use the configured ones; a listed model uses its catalog size.
+				maxOutputTokens: isCustomModel(id) ? resolveContextLimits(id, overrides).output : deps.defaultOutput?.(id) ?? getModelDefaults(id).output,
 				abortSignal: sig,
 				providerOptions: providerOptionsFor(id, { plan: usesPlan(id, keys) }),
 				maxRetries: 2,

@@ -12,6 +12,7 @@ import { INPUT_LIMIT_RANGE, OUTPUT_LIMIT_RANGE } from "../modelLimits";
 import { modelDefaultsFor, modelOptions, type OpenaiSource } from "../models";
 import { revoke } from "../agent/llm/chatgptAuth";
 import { signInWithChatgpt } from "../agent/llm/chatgptSignIn";
+import { hasCatalogKey, openaiSourceRefreshNeeded } from "../modelCatalog";
 import { fetchPlanModels } from "../agent/llm/planModels";
 import { ChatgptPlanNoticeModal } from "./ChatgptPlanNoticeModal";
 import { RegistryEditModal } from "./RegistryEditModal";
@@ -280,9 +281,14 @@ export class HydrateSettingTab extends PluginSettingTab {
 					.addOption("chatgptPlan", "Use your ChatGPT plan")
 					.setValue(settings.openaiSource)
 					.onChange(async (value) => {
+						const previous = settings.openaiSource;
 						settings.openaiSource = value as OpenaiSource;
 						if (value === "apiKey") this.cancelChatgptSignIn();
 						await this.plugin.saveSettings();
+						// The API key's list may be missing or stale after a stay on the plan.
+						if (openaiSourceRefreshNeeded(previous, settings)) {
+							void this.plugin.refreshModelLists({ force: true, only: "openai" });
+						}
 						// The model list and the rows below follow the source.
 						this.display();
 					}),
@@ -551,9 +557,17 @@ export class HydrateSettingTab extends PluginSettingTab {
 			.setDesc("Read the model lists from the providers whose keys are set.")
 			.addButton((button) =>
 				button.setButtonText("Refresh models").onClick(async () => {
+					if (!hasCatalogKey(this.plugin.settings)) {
+						new Notice("Add an API key to load models.");
+						return;
+					}
 					button.setDisabled(true);
-					await this.plugin.refreshModelLists({ force: true });
-					this.display();
+					try {
+						await this.plugin.refreshModelLists({ force: true });
+						this.display();
+					} finally {
+						button.setDisabled(false);
+					}
 				}),
 			);
 

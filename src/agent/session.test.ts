@@ -287,6 +287,19 @@ describe("AgentSession", () => {
 		expect(json(model.doStreamCalls[0].prompt)).toContain(CONTRACT.summarizationPrompt.slice(0, 40));
 	});
 
+	it("caps the summary at the catalog's output size for the summarizer model", async () => {
+		const model = scripted([{ text: "ok" }]);
+		const summarizer = new MockLanguageModelV4({
+			doStream: async () => ({ stream: convertArrayToReadableStream(stepChunks({ text: "- did things" }) as never[]) }),
+		});
+		const { store, deps } = setup({ model, summarizer, overrides: { input: 40_000, output: 1_000 } });
+		deps.defaultOutput = (id) => (id === "gpt-6-luna" ? 4_096 : undefined);
+		await seed(store, "ac2", heavyHistory(10), { lastUsage: { inputTokens: 39_000, outputTokens: 0 } });
+		const s = await AgentSession.open(deps, "ac2", {});
+		await s.send({ text: "continue" }, hooks().h, signal());
+		expect(summarizer.doStreamCalls[0].maxOutputTokens).toBe(4_096);
+	});
+
 	it("autocompact replaces history with summary", async () => {
 		const model = scripted([{ text: "ok" }]);
 		const summarizer = new MockLanguageModelV4({

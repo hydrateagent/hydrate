@@ -50,7 +50,7 @@ import {
 } from "./agentUi";
 import { AgentSession, type SessionDeps } from "../../agent/session";
 import { isAbortError } from "../../agent/llm/errors";
-import { customImageRefusal, limitOverridesFor } from "../../models";
+import { customImageRefusal, limitOverridesFor, modelDefaultsFor } from "../../models";
 
 export const HYDRATE_VIEW_TYPE = "hydrate-view";
 
@@ -473,6 +473,7 @@ export class HydrateView extends ItemView {
 			keys: () => plugin.keys(),
 			modelId: () => plugin.getSelectedModel(),
 			limitOverrides: (modelId) => limitOverridesFor(plugin.settings, modelId),
+			defaultOutput: (modelId) => modelDefaultsFor(plugin.settings, modelId).output,
 			supportsImages: (modelId) => customImageRefusal(plugin.settings, modelId) === null,
 			mcpTools: () => {
 				if (!plugin.mcpManager) return [];

@@ -35,6 +35,9 @@ export interface ModelSettings {
 	openaiSource: OpenaiSource;
 	chatgptPlanModels: PlanModel[];
 	modelTokenLimits: Record<string, TokenLimitOverrides>;
+	openaiApiKey?: string;
+	anthropicApiKey?: string;
+	googleApiKey?: string;
 	customProviderEnabled?: boolean;
 	customBaseUrl?: string;
 	customModel?: string;
@@ -59,9 +62,12 @@ function completeCustomModel(s: ModelSettings): string | null {
 	return s.customProviderEnabled && normalizeBaseUrl(s.customBaseUrl ?? "") && model ? model : null;
 }
 
-/** A provider's saved model list when it has models; an empty list counts as none. */
+const KEY_FIELD = { openai: "openaiApiKey", anthropic: "anthropicApiKey", google: "googleApiKey" } as const;
+
+/** A provider's saved model list when it has models and its key is set; otherwise null (built-in ids). */
 function catalogOf(s: ModelSettings, provider: CatalogProvider): CatalogModel[] | null {
 	if (provider === "openai" && s.openaiSource === "chatgptPlan") return null;
+	if (!(s[KEY_FIELD[provider]] ?? "").trim()) return null;
 	const models = s.providerModels?.[provider]?.models ?? [];
 	return models.length > 0 ? models : null;
 }
@@ -108,9 +114,17 @@ export function isAllowedModel(s: ModelSettings, id: string): boolean {
 	return modelOptions(s).some((o) => o.id === id);
 }
 
+function savedProvider(id: string): string | null {
+	try {
+		return providerOf(id);
+	} catch {
+		return null;
+	}
+}
+
 /**
- * The saved model if the picker offers it; otherwise gpt-6-luna, else the
- * first entry. While the plan list is empty, a saved gpt id is kept and any
+ * The saved model if the picker offers it; otherwise the first entry of the
+ * same provider, else gpt-6-luna, else the first entry. While the plan list is empty, a saved gpt id is kept and any
  * other unknown id becomes gpt-6-luna, so the chat never moves to another
  * provider; the plan's token keeper then reports that sign-in is needed.
  */
@@ -118,6 +132,10 @@ export function validSelectedModel(s: ModelSettings): string {
 	const options = modelOptions(s);
 	if (options.some((o) => o.id === s.selectedModel)) return s.selectedModel;
 	if (planListEmpty(s)) return isOpenai(s.selectedModel) ? s.selectedModel : DEFAULT_MODEL;
+	// A custom model that is gone falls to the default, never to a different custom model.
+	const saved = savedProvider(s.selectedModel);
+	const sameProvider = saved && saved !== "custom" ? options.find((o) => providerOf(o.id) === saved) : undefined;
+	if (sameProvider) return sameProvider.id;
 	if (options.some((o) => o.id === DEFAULT_MODEL)) return DEFAULT_MODEL;
 	return options[0]?.id ?? DEFAULT_MODEL;
 }

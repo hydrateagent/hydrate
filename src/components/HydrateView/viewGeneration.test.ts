@@ -69,6 +69,12 @@ describe("generateViewText output limit", () => {
 		);
 		expect(seen[0].maxOutputTokens).toBe(1000);
 	});
+	it("uses the catalog's output size for a listed model", async () => {
+		const { seen, generate } = capture();
+		const providerModels = { anthropic: { fetchedAt: 1, models: [{ id: "claude-old", displayName: "Old", maxOutput: 4096 }] } };
+		await generateViewText(viewFor("claude-old", { anthropicApiKey: "k", providerModels }), "s", "p", generate);
+		expect(seen[0].maxOutputTokens).toBe(4096);
+	});
 	it("leaves a built-in model on its default", async () => {
 		const { seen, generate } = capture();
 		await generateViewText(viewFor("gpt-6-luna", {}), "s", "p", generate);

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { needsRefresh, refreshProviderLists, REFRESH_AGE_MS, type CatalogSettings } from "./modelCatalog";
+import { hasCatalogKey, needsRefresh, openaiSourceRefreshNeeded, refreshProviderLists, REFRESH_AGE_MS, type CatalogSettings } from "./modelCatalog";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 100 * HOUR;
@@ -80,5 +80,23 @@ describe("refreshProviderLists", () => {
 			fetchList,
 		});
 		expect(fetchList.mock.calls.map((c) => c[0])).toEqual(["google"]);
+	});
+});
+
+describe("hasCatalogKey", () => {
+	it("is true when a built-in provider has a key the refresh would use", () => {
+		expect(hasCatalogKey(settings())).toBe(false);
+		expect(hasCatalogKey(settings({ googleApiKey: "k" }))).toBe(true);
+		expect(hasCatalogKey(settings({ anthropicApiKey: "  " }))).toBe(false);
+		expect(hasCatalogKey(settings({ openaiSource: "chatgptPlan", openaiApiKey: "k" }))).toBe(false);
+	});
+});
+
+describe("openaiSourceRefreshNeeded", () => {
+	it("is true when switching from the plan to the API key with a key set", () => {
+		expect(openaiSourceRefreshNeeded("chatgptPlan", settings({ openaiApiKey: "k" }))).toBe(true);
+		expect(openaiSourceRefreshNeeded("chatgptPlan", settings())).toBe(false);
+		expect(openaiSourceRefreshNeeded("apiKey", settings({ openaiApiKey: "k" }))).toBe(false);
+		expect(openaiSourceRefreshNeeded("chatgptPlan", settings({ openaiSource: "chatgptPlan", openaiApiKey: "k" }))).toBe(false);
 	});
 });

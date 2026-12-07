@@ -40,6 +40,16 @@ function keyOf(s: CatalogSettings, provider: CatalogProvider): string {
 	return provider === "anthropic" ? s.anthropicApiKey : s.googleApiKey;
 }
 
+/** True when some built-in provider has a key the refresh would use. */
+export function hasCatalogKey(s: CatalogSettings): boolean {
+	return CATALOG_PROVIDERS.some((p) => keyOf(s, p).trim() !== "");
+}
+
+/** True when the OpenAI source just moved from the plan to the API key and an OpenAI key is set. */
+export function openaiSourceRefreshNeeded(previous: CatalogSettings["openaiSource"], s: CatalogSettings): boolean {
+	return previous === "chatgptPlan" && s.openaiSource === "apiKey" && s.openaiApiKey.trim() !== "";
+}
+
 /**
  * Fetches the model list of each provider that has a key (OpenAI only with
  * the API key source) and saves it in `settings.providerModels`. A failed
