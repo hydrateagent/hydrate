@@ -10,6 +10,7 @@ export default [
 			"dist/**",
 			"views/**",
 			"coverage/**",
+			"scripts/**", // dev-only live smoke script; prints to console by design
 		],
 	},
 	...obsidianmd.configs.recommended,
