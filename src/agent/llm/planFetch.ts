@@ -30,7 +30,8 @@ function urlOf(input: RequestInfo | URL): URL {
 }
 
 function rewriteBody(url: URL, method: string, body: BodyInit | null | undefined): BodyInit | null | undefined {
-	if (method !== "POST" || !url.pathname.endsWith("/responses") || typeof body !== "string") return body;
+	if (method !== "POST" || !url.pathname.endsWith("/responses")) return body;
+	if (typeof body !== "string") throw new Error("ChatGPT plan requests to /responses need a string body");
 	const json = JSON.parse(body) as Record<string, unknown>;
 	for (const f of FORBIDDEN_FIELDS) delete json[f];
 	json.store = false;
@@ -60,6 +61,7 @@ export function createPlanFetch(keeper: TokenKeeper, base: typeof fetch = create
 		const token = await keeper.accessToken();
 		let res = await send(token);
 		if (res.status === 401) {
+			await res.body?.cancel().catch(() => undefined);
 			const fresh = await keeper.forceRefresh(token);
 			res = await send(fresh);
 		}

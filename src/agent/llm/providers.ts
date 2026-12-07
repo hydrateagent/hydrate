@@ -69,6 +69,10 @@ export function getModel(modelId: string, keys: ApiKeys): LanguageModel {
 	return factoryFor(provider, apiKey)(modelId);
 }
 
+export function usesPlan(modelId: string, keys: ApiKeys): boolean {
+	return !!keys.openaiPlan && providerOf(modelId) === "openai";
+}
+
 export function providerOptionsFor(modelId: string, opts: { plan: boolean } = { plan: false }): ProviderOptions {
 	switch (providerOf(modelId)) {
 		case "openai":

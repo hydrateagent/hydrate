@@ -10,7 +10,7 @@ import { truncateHead } from "./context/truncateHead";
 import { CONTRACT } from "./contract";
 import { resolveContextLimits } from "./limits";
 import { classifyProviderError, isAbortError } from "./llm/errors";
-import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOf, providerOptionsFor, type ApiKeys } from "./llm/providers";
+import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
 import { streamToText } from "./oneShot";
 import { buildSystemPrompt } from "./prompts";
 import { runStep, type StepResult } from "./step";
@@ -164,7 +164,7 @@ export class AgentSession {
 				prompt: transcript,
 				maxOutputTokens: getModelDefaults(id).output,
 				abortSignal: sig,
-				providerOptions: providerOptionsFor(id, { plan: !!keys.openaiPlan && providerOf(id) === "openai" }),
+				providerOptions: providerOptionsFor(id, { plan: usesPlan(id, keys) }),
 				maxRetries: 2,
 				onError: () => {},
 			});
@@ -206,7 +206,7 @@ export class AgentSession {
 					runStep({
 						model: getModel(modelId, keys),
 						modelId,
-						plan: !!keys.openaiPlan,
+						plan: usesPlan(modelId, keys),
 						messages: msgs,
 						tools,
 						maxOutputTokens: limits.output,

@@ -197,3 +197,44 @@ describe("wire format with the OpenAI provider", () => {
 		expect(sent.stream).toBe(true);
 	});
 });
+
+describe("plan fetch hardening", () => {
+	it("throws for a non-string /responses body without sending", async () => {
+		const base = baseFetch([new Response("{}")]);
+		const f = createPlanFetch(keeper(), base as never);
+		await expect(f(URL_RESP, { method: "POST", body: new Uint8Array([1]) })).rejects.toThrow();
+		await expect(f(new Request(URL_RESP, { method: "POST", body: "{}" }))).rejects.toThrow();
+		expect(base).not.toHaveBeenCalled();
+	});
+
+	it("cancels the 401 body before refreshing", async () => {
+		const cancel = vi.fn(async () => undefined);
+		const first = new Response("no", { status: 401 });
+		Object.defineProperty(first, "body", { value: { cancel } });
+		const base = baseFetch([first, new Response("ok")]);
+		await createPlanFetch(keeper(), base as never)(URL_RESP, { method: "POST", body: "{}" });
+		expect(cancel).toHaveBeenCalledTimes(1);
+	});
+
+	it("runStep with a system message sends developer, not system", async () => {
+		const { createOpenAI } = await import("@ai-sdk/openai");
+		const base = baseFetch([new Response("{}", { status: 400 })]);
+		const model = createOpenAI({ apiKey: "chatgpt-plan", fetch: createPlanFetch(keeper(), base as never) })("gpt-6-sol");
+		await runStep({
+			model,
+			modelId: "gpt-6-sol",
+			plan: true,
+			messages: [
+				{ role: "system", content: "be brief" },
+				{ role: "user", content: "hi" },
+			],
+			tools: {},
+			maxOutputTokens: 50,
+			signal: new AbortController().signal,
+		}).catch(() => undefined);
+		const sent = JSON.parse(base.mock.calls[0][1]?.body as string) as { input: { role?: string }[] };
+		const roles = sent.input.map((i) => i.role);
+		expect(roles).toContain("developer");
+		expect(roles).not.toContain("system");
+	});
+});
