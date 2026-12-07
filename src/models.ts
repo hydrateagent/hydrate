@@ -3,9 +3,9 @@
 // ALLOWED_MODELS and ModelName.
 import { PROVIDER_LABEL } from "./agent/llm/keys";
 import type { PlanModel } from "./agent/llm/planModels";
-import { customModelId, isCustomModel, normalizeBaseUrl, providerOf } from "./agent/llm/providers";
+import { CUSTOM_PREFIX, customModelId, isCustomModel, normalizeBaseUrl, providerOf } from "./agent/llm/providers";
 import type { CatalogModel } from "./agent/llm/modelLists";
-import { CATALOG_PROVIDERS, type CatalogProvider, type ProviderModels } from "./modelCatalog";
+import { CATALOG_PROVIDERS, customListFor, type CatalogProvider, type ProviderModels } from "./modelCatalog";
 import { getModelDefaults, undatedId, type TokenLimitOverrides, type TokenLimits } from "./modelLimits";
 
 // Current picker models. normalizeSettings upgrades saved legacy IDs to these.
@@ -148,9 +148,16 @@ function planWindow(s: ModelSettings, id: string): number | undefined {
 	return s.chatgptPlanModels.find((m) => m.slug === id)?.contextWindow;
 }
 
-/** Input is the configured window; output is a quarter of it, at most 8192. */
-function customDefaults(s: ModelSettings): TokenLimits {
-	const input = s.customContextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW;
+/**
+ * Input is the user's window, else the listed window for the chosen model,
+ * else 32768. A field value equal to the 32768 default counts as not set, so
+ * saved settings keep working. Output is a quarter of it, at most 8192.
+ */
+function customDefaults(s: ModelSettings, id: string): TokenLimits {
+	const field = s.customContextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW;
+	const model = id.slice(CUSTOM_PREFIX.length);
+	const listed = customListFor(s)?.models.find((m) => m.id === model)?.contextWindow;
+	const input = field !== DEFAULT_CUSTOM_CONTEXT_WINDOW ? field : (listed ?? field);
 	return { input, output: Math.min(8192, Math.floor(input / 4)) };
 }
 
@@ -173,7 +180,7 @@ export function tokenLimitKey(s: ModelSettings, id: string): string {
 /** The user's overrides; the plan model's, catalog model's or custom model's sizes fill any limit the user left unset. */
 export function limitOverridesFor(s: ModelSettings, id: string): TokenLimitOverrides | undefined {
 	const user = s.modelTokenLimits[tokenLimitKey(s, id)];
-	if (isCustomModel(id)) return { ...customDefaults(s), ...user };
+	if (isCustomModel(id)) return { ...customDefaults(s, id), ...user };
 	const window = planWindow(s, id);
 	const sized = window === undefined ? catalogLimits(s, id) : { input: window };
 	return sized ? { ...sized, ...user } : user;
@@ -181,7 +188,7 @@ export function limitOverridesFor(s: ModelSettings, id: string): TokenLimitOverr
 
 /** Defaults shown in the settings tab: the plan, catalog or custom model's own sizes replace the built-in ones. */
 export function modelDefaultsFor(s: ModelSettings, id: string): TokenLimits {
-	if (isCustomModel(id)) return customDefaults(s);
+	if (isCustomModel(id)) return customDefaults(s, id);
 	const defaults = getModelDefaults(id);
 	const window = planWindow(s, id);
 	const sized = window === undefined ? catalogLimits(s, id) : { input: window };

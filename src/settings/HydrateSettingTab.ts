@@ -13,7 +13,7 @@ import { modelDefaultsFor, modelOptions, tokenLimitKey, type OpenaiSource } from
 import { bindContextWindowInput } from "./contextWindowField";
 import { revoke } from "../agent/llm/chatgptAuth";
 import { signInWithChatgpt } from "../agent/llm/chatgptSignIn";
-import { hasCatalogKey, openaiSourceRefreshNeeded } from "../modelCatalog";
+import { customListFor, hasCatalogKey, openaiSourceRefreshNeeded } from "../modelCatalog";
 import { fetchPlanModels } from "../agent/llm/planModels";
 import { ChatgptPlanNoticeModal } from "./ChatgptPlanNoticeModal";
 import { RegistryEditModal } from "./RegistryEditModal";
@@ -38,6 +38,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 	private mcpServersContainer: HTMLElement | null = null;
 	private modelKeyWarningEl: HTMLElement | null = null;
 	private modelDropdown: DropdownComponent | null = null;
+	private customModelHost: HTMLElement | null = null;
 	// Set while "Continue with ChatGPT" waits for the browser; Cancel aborts it.
 	private signInController: AbortController | null = null;
 	private serverStatusListeners = new Map<
@@ -182,12 +183,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 				});
 			text.inputEl.type = "password";
 			// Read the provider's models once the user leaves the field, not per keystroke.
-			if (opts.provider !== "custom") {
-				const provider = opts.provider;
-				text.inputEl.addEventListener("change", () => {
-					void this.plugin.refreshModelLists({ force: true, only: provider });
-				});
-			}
+			const provider = opts.provider;
+			text.inputEl.addEventListener("change", () => {
+				void this.plugin.refreshModelLists({ force: true, only: provider });
+			});
 			// Add flat eye icon button
 			const eyeBtn = createEl("button");
 			eyeBtn.type = "button";
@@ -433,6 +432,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						settings.customProviderEnabled = value;
 						await this.plugin.saveSettings();
+						if (value) void this.plugin.refreshModelLists({ force: false, only: "custom" });
 						this.display();
 					}),
 			);
@@ -460,19 +460,13 @@ export class HydrateSettingTab extends PluginSettingTab {
 					await save();
 				}),
 		);
+		// Read the server's models once the user leaves the field, not per keystroke.
+		baseUrlSetting.controlEl.querySelector("input")?.addEventListener("change", () => {
+			void this.plugin.refreshModelLists({ force: true, only: "custom" });
+		});
 
-		new Setting(containerEl)
-			.setName("Model")
-			.setDesc("The model name the server expects.")
-			.addText((text) =>
-				text
-					.setPlaceholder("qwen3:32b")
-					.setValue(settings.customModel)
-					.onChange(async (value) => {
-						settings.customModel = value.trim();
-						await save();
-					}),
-			);
+		this.customModelHost = containerEl.createDiv();
+		this.renderCustomModelField(this.customModelHost);
 
 		this.renderApiKeyField(containerEl, {
 			provider: "custom",
@@ -511,6 +505,60 @@ export class HydrateSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}),
 			);
+	}
+
+	/** Re-renders the custom Model field after its list changes; a no-op when the field is not shown. */
+	refreshCustomModelField(): void {
+		if (this.customModelHost?.isConnected) this.renderCustomModelField(this.customModelHost);
+	}
+
+	// The custom Model field: a dropdown of the server's listed ids plus
+	// "Other…" (which shows the text field) when a list is loaded for the
+	// current base URL; otherwise the text field alone.
+	private renderCustomModelField(host: HTMLElement): void {
+		const { settings } = this.plugin;
+		host.empty();
+		const ids = (customListFor(settings)?.models ?? []).map((m) => m.id);
+		const setting = new Setting(host)
+			.setName("Model")
+			.setDesc("The model name the server expects.");
+		let textEl: HTMLInputElement | null = null;
+		setting.addText((text) => {
+			textEl = text.inputEl;
+			text.setPlaceholder("qwen3:32b")
+				.setValue(settings.customModel)
+				.onChange(async (value) => {
+					settings.customModel = value.trim();
+					await this.plugin.saveSettings();
+					this.refreshModelDropdown();
+				});
+		});
+		if (ids.length === 0) return;
+		const OTHER = "__other__";
+		const listed = ids.includes(settings.customModel);
+		const textInput = textEl as HTMLInputElement | null;
+		if (listed) textInput?.hide();
+		setting.addDropdown((dropdown) => {
+			for (const id of ids) dropdown.addOption(id, id);
+			dropdown.addOption(OTHER, "Other…");
+			dropdown.setValue(listed ? settings.customModel : OTHER);
+			dropdown.onChange(async (value) => {
+				if (value === OTHER) {
+					textInput?.show();
+					textInput?.focus();
+					return;
+				}
+				if (textInput) {
+					textInput.hide();
+					textInput.value = value;
+				}
+				settings.customModel = value;
+				await this.plugin.saveSettings();
+				this.refreshModelDropdown();
+			});
+			// Place the dropdown before the text field.
+			setting.controlEl.insertBefore(dropdown.selectEl, setting.controlEl.firstChild);
+		});
 	}
 
 	display(): void {

@@ -383,6 +383,11 @@ describe("model upgrades", () => {
 			s.customSupportsImages,
 		]).toEqual([false, "", "", "", 32768, false]);
 	});
+	it("drops a saved custom model list that has no base URL and keeps one that does", () => {
+		const keep = { fetchedAt: 1, baseUrl: "http://h/v1", models: [] };
+		expect(normalizeSettings({ providerModels: { custom: { fetchedAt: 1, models: [] } } }).providerModels.custom).toBeUndefined();
+		expect(normalizeSettings({ providerModels: { custom: keep } }).providerModels.custom).toEqual(keep);
+	});
 	it("keeps saved custom provider values", () => {
 		const s = normalizeSettings({ customProviderEnabled: true, customBaseUrl: "http://h/v1", customContextWindow: 8192 });
 		expect([s.customProviderEnabled, s.customBaseUrl, s.customContextWindow]).toEqual([true, "http://h/v1", 8192]);

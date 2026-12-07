@@ -36,13 +36,14 @@ Use any server that speaks the OpenAI chat completions API, such as Ollama, LM S
 
 - Go to Settings → Hydrate and turn on **Use a custom provider**. Fill in:
   - **Base URL**: the server's address, usually ending in `/v1` (for example `http://localhost:11434/v1`). It must start with `http://` or `https://`.
-  - **Model**: the model name the server expects (for example `qwen3:32b`).
+  - **Model**: the model name the server expects (for example `qwen3:32b`). When Hydrate can read the server's model list, this is a dropdown of the server's models plus **Other…**, which shows a text field for a name that is not listed. Without a list it is a text field.
   - **API key**: leave empty if the server needs no key.
-  - **Context window**: the tokens the model accepts at once (at least 4096).
+  - **Context window**: the tokens the model accepts at once (at least 4096). While it is at 32768, Hydrate uses the window the server's list reports for the model (for example OpenRouter's `context_length`), if there is one.
   - **Model can see images**: turn on only if the model accepts image input. When it is off, Hydrate refuses image attachments and does not offer the image tools.
 - The model then appears last in the model picker, labelled "(Custom)".
 - Ollama runs models with a small context window unless you raise it on the server. Set the same number in **Context window**, or long chats will be cut off by the server.
 - Small models may call tools poorly. If a model answers in text instead of using a tool, try a larger one.
+- Hydrate reads the model list from `<base URL>/models`, in the background when Obsidian starts and the saved list is more than a day old, when you change the base URL or key, and when you click **Refresh models**. Every model the server lists is offered, in the server's order. If the server is not running, one notice says so.
 - The key is sent only to the base URL, and only when you set one.
 
 ### Network use
@@ -50,7 +51,7 @@ Use any server that speaks the OpenAI chat completions API, such as Ollama, LM S
 - Prompts, chat history and any vault content the agent reads are sent directly to the model provider you choose.
 - For each provider whose key is set, Hydrate reads the provider's model list from the same host it uses for chat (`api.openai.com`, `api.anthropic.com` or `generativelanguage.googleapis.com`), with your own key. It does this in the background when Obsidian starts and the saved list is more than a day old, when you change that provider's key, and when you click **Refresh models**. These requests carry only the key, never chat or vault content.
 - If you sign in with ChatGPT, Hydrate also contacts `auth.openai.com` to sign in, refresh and sign out. Model calls and the model list go to `api.openai.com`.
-- If you set a custom provider, prompts, chat history and vault content the agent reads go to its base URL.
+- If you set a custom provider, prompts, chat history and vault content the agent reads go to its base URL. Hydrate also reads `<base URL>/models` there, with your key if you set one.
 - Embeddings are sent to the embedding endpoint you configure (a local server such as LM Studio keeps them on your machine).
 - Image URLs the agent fetches are downloaded directly from their hosts.
 - MCP servers you configure receive the tool calls and data the agent sends to them.

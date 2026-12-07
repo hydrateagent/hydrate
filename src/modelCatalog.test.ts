@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { hasCatalogKey, needsRefresh, openaiSourceRefreshNeeded, refreshProviderLists, REFRESH_AGE_MS, type CatalogSettings } from "./modelCatalog";
+import { hasCatalogKey, needsRefresh, openaiSourceRefreshNeeded, refreshProviderLists, customRefreshable, REFRESH_AGE_MS, type CatalogSettings } from "./modelCatalog";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 100 * HOUR;
@@ -98,5 +98,48 @@ describe("openaiSourceRefreshNeeded", () => {
 		expect(openaiSourceRefreshNeeded("chatgptPlan", settings())).toBe(false);
 		expect(openaiSourceRefreshNeeded("apiKey", settings({ openaiApiKey: "k" }))).toBe(false);
 		expect(openaiSourceRefreshNeeded("chatgptPlan", settings({ openaiSource: "chatgptPlan", openaiApiKey: "k" }))).toBe(false);
+	});
+});
+
+describe("custom provider list", () => {
+	const on = { customProviderEnabled: true, customBaseUrl: "http://h/v1/" };
+	it("is refreshed when enabled with a base URL, saved with that base URL", async () => {
+		const s = settings(on);
+		const fetchList = vi.fn(() => Promise.resolve([]));
+		const fetchCustom = vi.fn((_b: string, _k: string) => Promise.resolve([model("m")]));
+		const r = await refreshProviderLists({ settings: s, force: true, now: NOW, fetchList, fetchCustom });
+		expect(fetchList).not.toHaveBeenCalled();
+		expect(fetchCustom.mock.calls[0][0]).toBe("http://h/v1");
+		expect(s.providerModels.custom).toEqual({ fetchedAt: NOW, baseUrl: "http://h/v1", models: [model("m")] });
+		expect(r.changed).toBe(true);
+	});
+	it("is skipped when disabled or without a base URL", () => {
+		expect(customRefreshable(settings({ customProviderEnabled: false, customBaseUrl: "http://h" }))).toBe(false);
+		expect(customRefreshable(settings({ customProviderEnabled: true, customBaseUrl: " " }))).toBe(false);
+		expect(customRefreshable(settings(on))).toBe(true);
+	});
+	it("refetches a fresh list saved for another base URL, even when not forced", async () => {
+		const s = settings({ ...on, providerModels: { custom: { fetchedAt: NOW, baseUrl: "http://other/v1", models: [model("x")] } } });
+		const fetchCustom = vi.fn(() => Promise.resolve([model("m")]));
+		await refreshProviderLists({ settings: s, force: false, now: NOW, fetchList: vi.fn(), fetchCustom });
+		expect(fetchCustom).toHaveBeenCalledTimes(1);
+	});
+	it("keeps the old list when the custom refresh fails", async () => {
+		const old = { fetchedAt: 1, baseUrl: "http://h/v1", models: [model("old")] };
+		const s = settings({ ...on, providerModels: { custom: old } });
+		const r = await refreshProviderLists({
+			settings: s, force: true, now: NOW, fetchList: vi.fn(),
+			fetchCustom: () => Promise.reject(new Error("Could not reach http://h/v1.")),
+		});
+		expect(s.providerModels.custom).toBe(old);
+		expect(r.failures).toEqual([{ provider: "custom", message: "Could not reach http://h/v1." }]);
+		expect(r.changed).toBe(false);
+	});
+	it("honours only", async () => {
+		const fetchList = vi.fn(() => Promise.resolve([]));
+		const fetchCustom = vi.fn(() => Promise.resolve([]));
+		await refreshProviderLists({ settings: settings({ ...on, googleApiKey: "k" }), force: true, only: "custom", now: NOW, fetchList, fetchCustom });
+		expect(fetchList).not.toHaveBeenCalled();
+		expect(fetchCustom).toHaveBeenCalled();
 	});
 });

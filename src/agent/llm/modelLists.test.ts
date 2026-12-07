@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import anthropicFixture from "./__fixtures__/models-anthropic.json";
 import googleFixture from "./__fixtures__/models-google.json";
 import openaiFixture from "./__fixtures__/models-openai.json";
-import { fetchModelList, parseAnthropicModels, parseGoogleModels, parseOpenaiModels } from "./modelLists";
+import { fetchCustomModelList, fetchModelList, parseAnthropicModels, parseGoogleModels, parseOpenaiModels } from "./modelLists";
 
 const ids = (l: { id: string }[]) => l.map((m) => m.id);
 
@@ -237,5 +237,42 @@ describe("fetchModelList", () => {
 		await fetchModelList("openai", "sk-secret", f as unknown as typeof fetch).catch((e: Error) => {
 			expect(e.message).not.toContain("sk-secret");
 		});
+	});
+});
+
+describe("fetchCustomModelList", () => {
+	const reply = (body: unknown, status = 200) => () => Promise.resolve(new Response(JSON.stringify(body), { status }));
+	it("keeps every id in server order, unfiltered", async () => {
+		const out = await fetchCustomModelList("http://h/v1", "", reply({ data: [{ id: "b" }, { id: "text-embedding-x" }, { id: "a" }, { id: 3 }] }) as typeof fetch);
+		expect(out.map((m) => m.id)).toEqual(["b", "text-embedding-x", "a"]);
+		expect(out[0]).toEqual({ id: "b", displayName: "b" });
+	});
+	it("reads context_length when present", async () => {
+		const out = await fetchCustomModelList("http://h/v1", "", reply({ data: [{ id: "m", context_length: 200000 }, { id: "n" }] }) as typeof fetch);
+		expect(out[0].contextWindow).toBe(200000);
+		expect(out[1].contextWindow).toBeUndefined();
+	});
+	it("sends Authorization only with a key, to <base>/models once", async () => {
+		const f = vi.fn(reply({ data: [] }));
+		await fetchCustomModelList("http://h/v1/", "", f as typeof fetch);
+		await fetchCustomModelList("http://h/v1/chat/completions", "k", f as typeof fetch);
+		const [u1, i1] = f.mock.calls[0] as unknown as [string, RequestInit];
+		const [u2, i2] = f.mock.calls[1] as unknown as [string, RequestInit];
+		expect(u1).toBe("http://h/v1/models");
+		expect(u2).toBe("http://h/v1/models");
+		expect((i1.headers as Record<string, string>).Authorization).toBeUndefined();
+		expect((i2.headers as Record<string, string>).Authorization).toBe("Bearer k");
+	});
+	it("reports HTTP and network failures without the key", async () => {
+		await expect(fetchCustomModelList("http://h/v1", "secret", reply({}, 404) as typeof fetch)).rejects.toThrow(
+			"Could not load models from http://h/v1 (HTTP 404).",
+		);
+		const err = await fetchCustomModelList("http://h/v1", "secret", (() => Promise.reject(new Error("ECONNREFUSED secret"))) as typeof fetch).catch((e: Error) => e);
+		expect((err as Error).message).toBe("Could not reach http://h/v1.");
+		expect((err as Error).message).not.toContain("secret");
+	});
+	it("returns [] for junk", async () => {
+		expect(await fetchCustomModelList("http://h/v1", "", reply({}) as typeof fetch)).toEqual([]);
+		expect(await fetchCustomModelList("http://h/v1", "", reply("junk") as typeof fetch)).toEqual([]);
 	});
 });

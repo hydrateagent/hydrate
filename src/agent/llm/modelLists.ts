@@ -1,5 +1,6 @@
 import { gptMajor } from "../../modelLimits";
 import { PROVIDER_LABEL } from "./keys";
+import { normalizeBaseUrl } from "./providers";
 
 const TIMEOUT_MS = 30_000;
 const MAX_PAGES = 10;
@@ -17,6 +18,9 @@ export interface ProviderModelList {
 	fetchedAt: number;
 	models: CatalogModel[];
 }
+
+/** The custom provider's saved list, used only while `baseUrl` is the current base URL. */
+export type CustomModelList = ProviderModelList & { baseUrl: string };
 
 type ListedProvider = "openai" | "anthropic" | "google";
 
@@ -191,4 +195,41 @@ export async function fetchModelList(
 		if (!cursor) break;
 	}
 	return provider === "google" ? out.sort(byGeminiVersion) : out;
+}
+
+/**
+ * Reads an OpenAI-compatible server's `GET <baseUrl>/models`: every string id
+ * in server order (no filter), with `context_length` as the window when the
+ * server reports it. The key is sent only when non-empty and never appears in
+ * an error.
+ */
+export async function fetchCustomModelList(
+	baseUrl: string,
+	apiKey: string,
+	fetchImpl: typeof fetch,
+): Promise<CatalogModel[]> {
+	const base = normalizeBaseUrl(baseUrl);
+	const headers: Record<string, string> = { Accept: "application/json" };
+	if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
+	let res: Response;
+	try {
+		res = await fetchImpl(`${base}/models`, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+	} catch {
+		throw new Error(`Could not reach ${base}.`);
+	}
+	if (!res.ok) {
+		await res.body?.cancel().catch(() => {});
+		throw new Error(`Could not load models from ${base} (HTTP ${res.status}).`);
+	}
+	let json: unknown;
+	try {
+		json = await res.json();
+	} catch {
+		return [];
+	}
+	const out: CatalogModel[] = [];
+	for (const e of objects(record(json).data)) {
+		if (typeof e.id === "string" && e.id) out.push(withSizes({ id: e.id, displayName: e.id }, e.context_length, undefined));
+	}
+	return out;
 }

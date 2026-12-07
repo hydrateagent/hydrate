@@ -162,6 +162,11 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 	if (!Array.isArray(settings.chatgptPlanModels)) settings.chatgptPlanModels = [];
 	const catalog: unknown = settings.providerModels;
 	if (typeof catalog !== "object" || catalog === null || Array.isArray(catalog)) settings.providerModels = {};
+	// A saved custom list without a base URL cannot be matched to the current one.
+	const customList: unknown = settings.providerModels.custom;
+	if (customList !== undefined && (typeof customList !== "object" || customList === null || typeof (customList as { baseUrl?: unknown }).baseUrl !== "string")) {
+		delete settings.providerModels.custom;
+	}
 	if (!hasHostId(settings)) settings.chatgptHostId = newHostId();
 	if (typeof settings.chatgptLastEmail !== "string") settings.chatgptLastEmail = "";
 

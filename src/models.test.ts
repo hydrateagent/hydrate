@@ -147,6 +147,20 @@ describe("custom provider model", () => {
 	});
 });
 
+describe("custom context window from the list", () => {
+	const id = "custom:qwen3:32b";
+	const list = (baseUrl: string) => ({ custom: { fetchedAt: 1, baseUrl, models: [{ id: "qwen3:32b", displayName: "qwen3:32b", contextWindow: 131072 }] } });
+	it("uses the listed window when the field is at its default", () => {
+		expect(modelDefaultsFor(settings({ ...customOn, providerModels: list("http://localhost:11434/v1") }), id)).toEqual({ input: 131072, output: 8192 });
+	});
+	it("prefers a window the user set", () => {
+		expect(modelDefaultsFor(settings({ ...customOn, customContextWindow: 8192, providerModels: list("http://localhost:11434/v1") }), id).input).toBe(8192);
+	});
+	it("ignores a list fetched for another base URL", () => {
+		expect(modelDefaultsFor(settings({ ...customOn, providerModels: list("http://other/v1") }), id).input).toBe(32768);
+	});
+});
+
 describe("customImageRefusal", () => {
 	const text =
 		"This custom model is set up without image support. Turn on \u201CModel can see images\u201D in Settings \u2192 Hydrate to send images.";

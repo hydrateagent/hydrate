@@ -37,7 +37,7 @@ import { providerKeys } from "./providerKeys";
 import { refreshProviderLists, type CatalogProvider, type ProviderModels } from "./modelCatalog";
 import { TokenKeeper, type ChatgptSession } from "./agent/llm/chatgptAuth";
 import { createNodeFetch, nodeFetch } from "./agent/llm/nodeFetch";
-import { fetchModelList } from "./agent/llm/modelLists";
+import { fetchCustomModelList, fetchModelList } from "./agent/llm/modelLists";
 import { PROVIDER_LABEL } from "./agent/llm/keys";
 import type { PlanModel } from "./agent/llm/planModels";
 import type { ApiKeys } from "./agent/llm/providers";
@@ -900,21 +900,23 @@ export default class HydratePlugin extends Plugin {
 	}
 
 	/**
-	 * Reads each keyed provider's model list and saves it. A failed provider
+	 * Reads each keyed provider's model list (and the custom provider's) and saves it. A failed provider
 	 * keeps its old list and shows one Notice (never the key). `force: false`
 	 * skips lists fetched within the last 24 h.
 	 */
-	async refreshModelLists(opts: { force: boolean; only?: CatalogProvider }): Promise<void> {
+	async refreshModelLists(opts: { force: boolean; only?: CatalogProvider | "custom" }): Promise<void> {
 		const { changed, failures } = await refreshProviderLists({
 			settings: this.settings,
 			force: opts.force,
 			only: opts.only,
 			now: Date.now(),
 			fetchList: (provider, apiKey) => fetchModelList(provider, apiKey, nodeFetch),
+			fetchCustom: (baseUrl, apiKey) => fetchCustomModelList(baseUrl, apiKey, nodeFetch),
 		});
 		if (changed) {
 			await this.saveSettings();
 			this.settingTab?.refreshModelDropdown();
+			this.settingTab?.refreshCustomModelField();
 		}
 		for (const f of failures) {
 			new Notice(`Could not refresh ${PROVIDER_LABEL[f.provider]} models: ${f.message}`);
