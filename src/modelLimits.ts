@@ -44,9 +44,16 @@ export const FALLBACK_TOKEN_LIMITS: TokenLimits = {
 export const OUTPUT_LIMIT_RANGE = { min: 256, max: 131_072 };
 export const INPUT_LIMIT_RANGE = { min: 8_192, max: 2_000_000 };
 
+// ChatGPT plan models arrive from the server under slugs this table does
+// not know; an unknown gpt- slug takes the gpt-6-sol limits.
+const UNKNOWN_GPT_LIMITS_FROM = "gpt-6-sol";
+
 /** Per-model defaults, used for settings UI placeholders. */
 export function getModelDefaults(model: string): TokenLimits {
-	return MODEL_TOKEN_LIMITS[model] ?? FALLBACK_TOKEN_LIMITS;
+	const known = MODEL_TOKEN_LIMITS[model];
+	if (known) return known;
+	if (model.startsWith("gpt-")) return MODEL_TOKEN_LIMITS[UNKNOWN_GPT_LIMITS_FROM];
+	return FALLBACK_TOKEN_LIMITS;
 }
 
 /**

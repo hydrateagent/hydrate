@@ -13,6 +13,8 @@ export interface ApiKeys {
 	anthropic: string;
 	google: string;
 	openaiPlan?: TokenKeeper;
+	// Model slugs the ChatGPT plan offers; set with openaiPlan.
+	openaiPlanModels?: string[];
 }
 export type ProviderOptions = NonNullable<Parameters<typeof streamText>[0]["providerOptions"]>;
 
@@ -91,12 +93,17 @@ export function providerOptionsFor(modelId: string, opts: { plan: boolean } = { 
 	}
 }
 
-export function pickSummarizer(modelId: string): string {
+/**
+ * The cheap model for summaries. `planModels` is the ChatGPT plan's list when
+ * the OpenAI model runs on the plan: gpt-6-luna only if the plan offers it,
+ * else the selected model itself.
+ */
+export function pickSummarizer(modelId: string, planModels?: string[]): string {
 	switch (providerOf(modelId)) {
 		case "anthropic":
 			return "claude-haiku-4-5";
 		case "openai":
-			return "gpt-6-luna";
+			return !planModels || planModels.includes("gpt-6-luna") ? "gpt-6-luna" : modelId;
 		case "google":
 			return "gemini-3.5-flash-lite";
 	}

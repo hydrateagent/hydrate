@@ -28,4 +28,12 @@ describe("resolveContextLimits", () => {
 		const r = resolveContextLimits("claude-sonnet-5", { input: 100_001, output: 257 });
 		expect(r.microcompact).toBe(Math.floor((100_001 - 257) * 0.4));
 	});
+	it("uses gpt-6-sol limits for an unknown gpt- slug", () => {
+		expect(resolveContextLimits("gpt-6.2-astra")).toEqual(resolveContextLimits("gpt-6-sol"));
+	});
+	it("uses a plan context window passed as the input override", () => {
+		const r = resolveContextLimits("gpt-6.2-astra", { input: 400_000 });
+		expect(r.window).toBe(400_000);
+		expect(r.output).toBe(resolveContextLimits("gpt-6-sol").output);
+	});
 });

@@ -274,6 +274,17 @@ describe("AgentSession", () => {
 		expect(json((await saved(store, "mc")).messages)).not.toContain("B0x");
 	});
 
+	it("on the ChatGPT plan summarizes with the selected model when gpt-6-luna is not on the plan", async () => {
+		const model = scripted([{ text: "- did things" }, { text: "ok" }]);
+		const { store, deps, getModel } = setup({ model, modelId: "gpt-6.2-sol", overrides: { input: 40_000, output: 1_000 } });
+		deps.keys = () => ({ openai: "", anthropic: "", google: "", openaiPlan: {} as never, openaiPlanModels: ["gpt-6.2-sol"] });
+		await seed(store, "pl", heavyHistory(10), { lastUsage: { inputTokens: 39_000, outputTokens: 0 } });
+		const s = await AgentSession.open(deps, "pl", {});
+		await s.send({ text: "continue" }, hooks().h, signal());
+		expect(getModel).not.toHaveBeenCalledWith("gpt-6-luna", expect.anything());
+		expect(json(model.doStreamCalls[0].prompt)).toContain(CONTRACT.summarizationPrompt.slice(0, 40));
+	});
+
 	it("autocompact replaces history with summary", async () => {
 		const model = scripted([{ text: "ok" }]);
 		const summarizer = new MockLanguageModelV4({

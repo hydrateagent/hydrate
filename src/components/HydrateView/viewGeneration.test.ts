@@ -7,7 +7,7 @@ import { classifyProviderError } from "../../agent/llm/errors";
 
 const view = {
 	plugin: {
-		settings: { openaiApiKey: "k", anthropicApiKey: "", googleApiKey: "" },
+		keys: () => ({ openai: "k", anthropic: "", google: "" }),
 		getSelectedModel: () => "gpt-6-luna",
 	},
 } as never;

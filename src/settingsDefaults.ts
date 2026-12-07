@@ -1,5 +1,6 @@
 import type { HydratePluginSettings } from "./main"; // type-only: no runtime cycle
 import type { RuleEntry } from "./types";
+import { newHostId } from "./agent/llm/chatgptAuth";
 
 // Default content for the /issue command
 const DEFAULT_ISSUE_COMMAND_CONTENT = `When creating an issue, use the following guide exactly.  Otherwise the content will not be viewable. Items that are in [] must be verbatim  Items that are in {} should be replaced with content.  instructional comments below are in (), do not include them in your output.  The markdown structure must be followed exactly, including the yaml header:
@@ -76,7 +77,29 @@ export const DEFAULT_SETTINGS: HydratePluginSettings = {
 	enableMemories: true,
 	memoryLastUsed: {},
 	modelTokenLimits: {},
+
+	openaiSource: "apiKey",
+	chatgptSession: null,
+	chatgptHostId: "", // normalizeSettings sets it once per install
+	chatgptClientId: null,
+	chatgptPlanModels: [],
+	chatgptPlanNoticeSeen: false,
+	chatgptLastEmail: "",
 };
+
+function hasHostId(data: unknown): boolean {
+	if (typeof data !== "object" || data === null) return false;
+	const id = (data as { chatgptHostId?: unknown }).chatgptHostId;
+	return typeof id === "string" && id !== "";
+}
+
+/**
+ * True when `normalizeSettings(raw)` makes a value that must be saved once
+ * so it stays stable across launches (the per-install ChatGPT host id).
+ */
+export function needsInitialSave(raw: unknown): boolean {
+	return !hasHostId(raw);
+}
 
 /**
  * Merges raw persisted data (from `loadData()`) over `DEFAULT_SETTINGS` and
@@ -101,6 +124,7 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 		mcpServers: [...DEFAULT_SETTINGS.mcpServers],
 		memoryLastUsed: { ...DEFAULT_SETTINGS.memoryLastUsed },
 		modelTokenLimits: { ...DEFAULT_SETTINGS.modelTokenLimits },
+		chatgptPlanModels: [...DEFAULT_SETTINGS.chatgptPlanModels],
 	};
 
 	const settings: HydratePluginSettings = Object.assign(
@@ -121,8 +145,16 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 		if (typeof v === "string") settings[field] = v.trim();
 	}
 
+	// ChatGPT plan: repair bad values; the host id is made once and kept.
+	if (settings.openaiSource !== "apiKey" && settings.openaiSource !== "chatgptPlan") {
+		settings.openaiSource = "apiKey";
+	}
+	if (!Array.isArray(settings.chatgptPlanModels)) settings.chatgptPlanModels = [];
+	if (!hasHostId(settings)) settings.chatgptHostId = newHostId();
+	if (typeof settings.chatgptLastEmail !== "string") settings.chatgptLastEmail = "";
+
 	// Upgrade saved selections while retaining provider and workload tier.
-	const modelUpgrades: Record<string, HydratePluginSettings["selectedModel"]> = {
+	const modelUpgrades: Record<string, string> = {
 		"gpt-5.5": "gpt-6-astra",
 		"gpt-5.4": "gpt-6-sol",
 		"gpt-5.4-mini": "gpt-6-luna",

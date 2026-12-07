@@ -157,7 +157,7 @@ export class AgentSession {
 		};
 
 		const summarize = async (prompt: string, transcript: string, sig: AbortSignal): Promise<string> => {
-			const id = pickSummarizer(modelId);
+			const id = pickSummarizer(modelId, usesPlan(modelId, keys) ? (keys.openaiPlanModels ?? []) : undefined);
 			const r = streamText({
 				model: getModel(id, keys),
 				system: prompt,
