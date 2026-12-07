@@ -3,6 +3,7 @@ import { isPlanLimitBody } from "./errors";
 import { createNodeFetch } from "./nodeFetch";
 
 const PLAN_HOST = "api.openai.com";
+const INVALID_USER_CODE = "subscription_sharing_invalid_user";
 
 const FORBIDDEN_FIELDS = [
 	"background",
@@ -64,6 +65,12 @@ export function createPlanFetch(keeper: TokenKeeper, base: typeof fetch = create
 			await res.body?.cancel().catch(() => undefined);
 			const fresh = await keeper.forceRefresh(token);
 			res = await send(fresh);
+			if (res.status === 401) {
+				const text = await res.text();
+				// The account can no longer use its plan here: clear the session so the user can sign in again.
+				if (text.includes(INVALID_USER_CODE)) await keeper.signOut();
+				return new Response(text, { status: 401, statusText: res.statusText, headers: res.headers });
+			}
 		}
 		if (res.status === 429) {
 			const text = await res.text();

@@ -12,7 +12,12 @@ function keeper(tokens = ["tok1", "tok2"]) {
 	return {
 		accessToken: vi.fn(async () => tokens[0]),
 		forceRefresh: vi.fn(async () => tokens[Math.min(++n, tokens.length - 1)]),
-	} as unknown as TokenKeeper & { accessToken: ReturnType<typeof vi.fn>; forceRefresh: ReturnType<typeof vi.fn> };
+		signOut: vi.fn(async () => undefined),
+	} as unknown as TokenKeeper & {
+		accessToken: ReturnType<typeof vi.fn>;
+		forceRefresh: ReturnType<typeof vi.fn>;
+		signOut: ReturnType<typeof vi.fn>;
+	};
 }
 
 function baseFetch(responses: Response[]) {
@@ -76,6 +81,23 @@ describe("createPlanFetch", () => {
 		expect(res.status).toBe(401);
 		expect(base).toHaveBeenCalledTimes(2);
 		expect(k.forceRefresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("signs out when the retried request is a 401 invalid-user", async () => {
+		const k = keeper();
+		const body = JSON.stringify({ error: { code: "subscription_sharing_invalid_user", message: "x" } });
+		const base = baseFetch([new Response("a", { status: 401 }), new Response(body, { status: 401 })]);
+		const res = await createPlanFetch(k, base as never)(URL_RESP, { method: "POST", body: "{}" });
+		expect(res.status).toBe(401);
+		expect(await res.text()).toBe(body);
+		expect(k.signOut).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not sign out on a second 401 with another body", async () => {
+		const k = keeper();
+		const base = baseFetch([new Response("a", { status: 401 }), new Response("b", { status: 401 })]);
+		await createPlanFetch(k, base as never)(URL_RESP, { method: "POST", body: "{}" });
+		expect(k.signOut).not.toHaveBeenCalled();
 	});
 
 	it("propagates ChatgptAuthError from the keeper", async () => {
