@@ -79,3 +79,11 @@ describe("isAbortError", () => {
 		expect(isAbortError(null)).toBe(false);
 	});
 });
+
+describe("classifyProviderError robustness", () => {
+	it("does not throw on a circular non-Error body", () => {
+		const body: Record<string, unknown> = {};
+		body.self = body;
+		expect(classifyProviderError(body).type).toBe("unknown");
+	});
+});

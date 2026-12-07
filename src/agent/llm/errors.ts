@@ -63,6 +63,15 @@ function unwrap(err: unknown): unknown {
 	return cur;
 }
 
+function stringifySafe(v: unknown): string {
+	if (typeof v === "string") return v;
+	try {
+		return JSON.stringify(v) ?? "";
+	} catch {
+		return "";
+	}
+}
+
 export function classifyProviderError(err: unknown): ProviderErrorInfo {
 	const inner = unwrap(err);
 	let text: string;
@@ -73,7 +82,7 @@ export function classifyProviderError(err: unknown): ProviderErrorInfo {
 	} else if (inner instanceof Error) {
 		text = inner.message;
 	} else {
-		text = typeof inner === "string" ? inner : JSON.stringify(inner) ?? "";
+		text = stringifySafe(inner);
 	}
 	const lowered = text.toLowerCase();
 

@@ -21,6 +21,7 @@ Hydrate uses your own API key for OpenAI, Anthropic or Google. Add the key in th
 - Prompts, chat history and any vault content the agent reads are sent directly to the model provider you choose.
 - Embeddings are sent to the embedding endpoint you configure (a local server such as LM Studio keeps them on your machine).
 - Image URLs the agent fetches are downloaded directly from their hosts.
+- MCP servers you configure receive the tool calls and data the agent sends to them.
 - No other network requests are made.
 
 ### Desktop only
