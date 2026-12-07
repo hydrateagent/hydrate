@@ -48,7 +48,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 
 	hide(): void {
 		this.removeStatusListeners();
-		this.cancelChatgptSignIn();
+		if (this.signInController) {
+			this.cancelChatgptSignIn();
+			new Notice("ChatGPT sign-in was cancelled.");
+		}
 		super.hide();
 	}
 
@@ -338,6 +341,8 @@ export class HydrateSettingTab extends PluginSettingTab {
 				},
 				controller.signal,
 			);
+			// Cancelled after the browser finished: save nothing.
+			if (controller.signal.aborted) return;
 			settings.chatgptSession = session;
 			settings.chatgptClientId = session.clientId;
 			if (session.email) settings.chatgptLastEmail = session.email;
