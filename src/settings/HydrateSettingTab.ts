@@ -5,12 +5,15 @@ import {
 	Notice,
 	ButtonComponent,
 	Modal,
+	type DropdownComponent,
 } from "obsidian";
 import HydratePlugin from "../main"; // Corrected path & ADDED IMPORTS
 import { INPUT_LIMIT_RANGE, OUTPUT_LIMIT_RANGE } from "../modelLimits";
-import { modelDefaultsFor, modelOptions, type OpenaiSource } from "../models";
+import { modelDefaultsFor, modelOptions, tokenLimitKey, type OpenaiSource } from "../models";
+import { bindContextWindowInput } from "./contextWindowField";
 import { revoke } from "../agent/llm/chatgptAuth";
 import { signInWithChatgpt } from "../agent/llm/chatgptSignIn";
+import { customListFor, hasCatalogKey, openaiSourceRefreshNeeded } from "../modelCatalog";
 import { fetchPlanModels } from "../agent/llm/planModels";
 import { ChatgptPlanNoticeModal } from "./ChatgptPlanNoticeModal";
 import { RegistryEditModal } from "./RegistryEditModal";
@@ -18,7 +21,7 @@ import { RuleEditModal } from "./RuleEditModal"; // <<< IMPORT NEW MODAL
 import { MCPServersConfigModal } from "./MCPServerEditModal";
 import { devLog } from "../utils/logger";
 import { getErrorMessage } from "../utils/errors";
-import type { Provider } from "../agent/llm/providers";
+import { normalizeBaseUrl, type Provider } from "../agent/llm/providers";
 import { keyFormatWarning, modelKeyWarning } from "../agent/llm/keys";
 import { MCPServerSettingsModal } from "./MCPServerSettingsModal"; // <<< IMPORT MCP SERVER MODAL
 // Settings styles are now compiled into styles.css via hydrate-styles.css
@@ -34,6 +37,8 @@ export class HydrateSettingTab extends PluginSettingTab {
 	startIndexingButton: ButtonComponent | null = null;
 	private mcpServersContainer: HTMLElement | null = null;
 	private modelKeyWarningEl: HTMLElement | null = null;
+	private modelDropdown: DropdownComponent | null = null;
+	private customModelHost: HTMLElement | null = null;
 	// Set while "Continue with ChatGPT" waits for the browser; Cancel aborts it.
 	private signInController: AbortController | null = null;
 	private serverStatusListeners = new Map<
@@ -114,6 +119,20 @@ export class HydrateSettingTab extends PluginSettingTab {
 		this.serverStatusListeners.clear();
 	}
 
+	// Rebuilds the Default model entries (OpenAI entries follow the OpenAI
+	// source; the custom model follows the custom provider fields) and
+	// selects the saved model, or the fallback when it is not offered.
+	refreshModelDropdown(): void {
+		const dropdown = this.modelDropdown;
+		if (!dropdown) return;
+		dropdown.selectEl.empty();
+		for (const option of modelOptions(this.plugin.settings)) {
+			dropdown.addOption(option.id, option.label);
+		}
+		dropdown.setValue(this.plugin.getSelectedModel());
+		this.updateModelKeyWarning();
+	}
+
 	// Shows or hides the warning under the Default model dropdown for the
 	// currently selected model and saved keys (or ChatGPT sign-in).
 	private updateModelKeyWarning(): void {
@@ -138,9 +157,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 		containerEl: HTMLElement,
 		opts: {
 			provider: Provider;
-			settingKey: "openaiApiKey" | "anthropicApiKey" | "googleApiKey";
+			settingKey: "openaiApiKey" | "anthropicApiKey" | "googleApiKey" | "customApiKey";
 			name: string;
 			desc: string;
+			placeholder?: string;
 		},
 	): void {
 		const setting = new Setting(containerEl).setName(opts.name);
@@ -153,7 +173,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 
 		setting.addText((text) => {
 			let visible = false;
-			text.setPlaceholder("API key")
+			text.setPlaceholder(opts.placeholder ?? "API key")
 				.setValue(this.plugin.settings[opts.settingKey])
 				.onChange(async (value) => {
 					this.plugin.settings[opts.settingKey] = value.trim();
@@ -162,6 +182,11 @@ export class HydrateSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				});
 			text.inputEl.type = "password";
+			// Read the provider's models once the user leaves the field, not per keystroke.
+			const provider = opts.provider;
+			text.inputEl.addEventListener("change", () => {
+				void this.plugin.refreshModelLists({ force: true, only: provider });
+			});
 			// Add flat eye icon button
 			const eyeBtn = createEl("button");
 			eyeBtn.type = "button";
@@ -192,8 +217,9 @@ export class HydrateSettingTab extends PluginSettingTab {
 	): void {
 		const { key, name, range, defaultValue } = opts;
 		const selectedModel = this.plugin.getSelectedModel();
-		const current =
-			this.plugin.settings.modelTokenLimits[selectedModel]?.[key];
+		// Overrides saved under a model's undated id apply to its dated id.
+		const limitKey = tokenLimitKey(this.plugin.settings, selectedModel);
+		const current = this.plugin.settings.modelTokenLimits[limitKey]?.[key];
 
 		new Setting(containerEl)
 			.setName(name)
@@ -206,9 +232,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						const trimmed = value.trim();
 						const overridesForModel = {
-							...(this.plugin.settings.modelTokenLimits[
-								selectedModel
-							] ?? {}),
+							...(this.plugin.settings.modelTokenLimits[limitKey] ?? {}),
 						};
 
 						if (trimmed === "") {
@@ -231,13 +255,9 @@ export class HydrateSettingTab extends PluginSettingTab {
 						}
 
 						if (Object.keys(overridesForModel).length === 0) {
-							delete this.plugin.settings.modelTokenLimits[
-								selectedModel
-							];
+							delete this.plugin.settings.modelTokenLimits[limitKey];
 						} else {
-							this.plugin.settings.modelTokenLimits[
-								selectedModel
-							] = overridesForModel;
+							this.plugin.settings.modelTokenLimits[limitKey] = overridesForModel;
 						}
 						await this.plugin.saveSettings();
 					});
@@ -256,9 +276,14 @@ export class HydrateSettingTab extends PluginSettingTab {
 					.addOption("chatgptPlan", "Use your ChatGPT plan")
 					.setValue(settings.openaiSource)
 					.onChange(async (value) => {
+						const previous = settings.openaiSource;
 						settings.openaiSource = value as OpenaiSource;
 						if (value === "apiKey") this.cancelChatgptSignIn();
 						await this.plugin.saveSettings();
+						// The API key's list may be missing or stale after a stay on the plan.
+						if (openaiSourceRefreshNeeded(previous, settings)) {
+							void this.plugin.refreshModelLists({ force: true, only: "openai" });
+						}
 						// The model list and the rows below follow the source.
 						this.display();
 					}),
@@ -386,6 +411,156 @@ export class HydrateSettingTab extends PluginSettingTab {
 		if (session) await revoke(this.plugin.chatgptFetch, session);
 	}
 
+	// The custom OpenAI-compatible provider: a switch, and when on its
+	// connection fields. Edits save at once and refresh the model picker.
+	private renderCustomProvider(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		const save = async () => {
+			await this.plugin.saveSettings();
+			this.refreshModelDropdown();
+		};
+
+		new Setting(containerEl).setName("Custom provider").setHeading();
+		new Setting(containerEl)
+			.setName("Use a custom provider")
+			.setDesc(
+				"Connect any OpenAI-compatible server, such as Ollama, LM Studio or OpenRouter.",
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(settings.customProviderEnabled)
+					.onChange(async (value) => {
+						settings.customProviderEnabled = value;
+						await this.plugin.saveSettings();
+						if (value) void this.plugin.refreshModelLists({ force: false, only: "custom" });
+						this.display();
+					}),
+			);
+		if (!settings.customProviderEnabled) return;
+
+		const baseUrlSetting = new Setting(containerEl).setName("Base URL");
+		const baseUrlDesc =
+			"The server's OpenAI-compatible address, usually ending in /v1.";
+		const showBaseUrlDesc = (value: string) => {
+			const bad = value.trim() !== "" && !/^https?:\/\//i.test(value.trim());
+			baseUrlSetting.setDesc(
+				bad ? "The base URL must start with http:// or https://." : baseUrlDesc,
+			);
+			baseUrlSetting.descEl.toggleClass("mod-warning", bad);
+			return !bad;
+		};
+		showBaseUrlDesc(settings.customBaseUrl);
+		baseUrlSetting.addText((text) =>
+			text
+				.setPlaceholder("http://localhost:11434/v1")
+				.setValue(settings.customBaseUrl)
+				.onChange(async (value) => {
+					if (!showBaseUrlDesc(value)) return;
+					settings.customBaseUrl = normalizeBaseUrl(value);
+					await save();
+				}),
+		);
+		// Read the server's models once the user leaves the field, not per keystroke.
+		baseUrlSetting.controlEl.querySelector("input")?.addEventListener("change", () => {
+			void this.plugin.refreshModelLists({ force: true, only: "custom" });
+		});
+
+		this.customModelHost = containerEl.createDiv();
+		this.renderCustomModelField(this.customModelHost);
+
+		this.renderApiKeyField(containerEl, {
+			provider: "custom",
+			settingKey: "customApiKey",
+			name: "API key",
+			desc: "Leave empty if the server needs no key",
+		});
+
+		new Setting(containerEl)
+			.setName("Context window")
+			.setDesc(
+				"Tokens the model accepts at once. Ollama defaults to a small window unless you raise it on the server.",
+			)
+			.addText((text) => {
+				text.setPlaceholder("32768").setValue(String(settings.customContextWindow));
+				bindContextWindowInput(text.inputEl, {
+					current: () => settings.customContextWindow,
+					save: async (window) => {
+						settings.customContextWindow = window;
+						await save();
+					},
+					notify: (message) => new Notice(message),
+				});
+				text.inputEl.type = "number";
+				text.inputEl.min = String(INPUT_LIMIT_RANGE.min);
+			});
+
+		new Setting(containerEl)
+			.setName("Model can see images")
+			.setDesc("Turn on only if the model accepts image input.")
+			.addToggle((toggle) =>
+				toggle
+					.setValue(settings.customSupportsImages)
+					.onChange(async (value) => {
+						settings.customSupportsImages = value;
+						await this.plugin.saveSettings();
+					}),
+			);
+	}
+
+	/** Re-renders the custom Model field after its list changes; a no-op when the field is not shown. */
+	refreshCustomModelField(): void {
+		if (this.customModelHost?.isConnected) this.renderCustomModelField(this.customModelHost);
+	}
+
+	// The custom Model field: a dropdown of the server's listed ids plus
+	// "Other…" (which shows the text field) when a list is loaded for the
+	// current base URL; otherwise the text field alone.
+	private renderCustomModelField(host: HTMLElement): void {
+		const { settings } = this.plugin;
+		host.empty();
+		const ids = (customListFor(settings)?.models ?? []).map((m) => m.id);
+		const setting = new Setting(host)
+			.setName("Model")
+			.setDesc("The model name the server expects.");
+		let textEl: HTMLInputElement | null = null;
+		setting.addText((text) => {
+			textEl = text.inputEl;
+			text.setPlaceholder("qwen3:32b")
+				.setValue(settings.customModel)
+				.onChange(async (value) => {
+					settings.customModel = value.trim();
+					await this.plugin.saveSettings();
+					this.refreshModelDropdown();
+				});
+		});
+		if (ids.length === 0) return;
+		const OTHER = "__other__";
+		const listed = ids.includes(settings.customModel);
+		const textInput = textEl as HTMLInputElement | null;
+		if (listed) textInput?.hide();
+		setting.addDropdown((dropdown) => {
+			for (const id of ids) dropdown.addOption(id, id);
+			dropdown.addOption(OTHER, "Other…");
+			dropdown.setValue(listed ? settings.customModel : OTHER);
+			dropdown.onChange(async (value) => {
+				if (value === OTHER) {
+					textInput?.show();
+					textInput?.focus();
+					return;
+				}
+				if (textInput) {
+					textInput.hide();
+					textInput.value = value;
+				}
+				settings.customModel = value;
+				await this.plugin.saveSettings();
+				this.refreshModelDropdown();
+			});
+			// Place the dropdown before the text field.
+			setting.controlEl.insertBefore(dropdown.selectEl, setting.controlEl.firstChild);
+		});
+	}
+
 	display(): void {
 		const { containerEl } = this;
 
@@ -399,13 +574,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 				"Select the language model to use. Ensure you have the corresponding API key set.",
 			)
 			.addDropdown((dropdown) => {
-				// OpenAI entries follow the OpenAI source (API key or ChatGPT plan)
-				for (const option of modelOptions(this.plugin.settings)) {
-					dropdown.addOption(option.id, option.label);
-				}
+				this.modelDropdown = dropdown;
+				this.refreshModelDropdown();
 
 				dropdown
-					.setValue(this.plugin.getSelectedModel()) // Use getter to ensure valid value
 					.onChange(async (value) => {
 						this.plugin.settings.selectedModel = value;
 						await this.plugin.saveSettings();
@@ -415,6 +587,25 @@ export class HydrateSettingTab extends PluginSettingTab {
 						this.display();
 					});
 			});
+
+		new Setting(containerEl)
+			.setName("Refresh models")
+			.setDesc("Read the model lists from the providers whose keys are set.")
+			.addButton((button) =>
+				button.setButtonText("Refresh models").onClick(async () => {
+					if (!hasCatalogKey(this.plugin.settings)) {
+						new Notice("Add an API key to load models.");
+						return;
+					}
+					button.setDisabled(true);
+					try {
+						await this.plugin.refreshModelLists({ force: true });
+						this.display();
+					} finally {
+						button.setDisabled(false);
+					}
+				}),
+			);
 
 		this.modelKeyWarningEl = containerEl.createEl("p", {
 			cls: "setting-item-description mod-warning",
@@ -502,6 +693,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 			name: "Google key",
 			desc: "Required for Gemini models.",
 		});
+		this.renderCustomProvider(containerEl);
 		// --- End API keys ---
 
 		// --- Format & context registry section ---

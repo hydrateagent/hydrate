@@ -1,7 +1,7 @@
 import { streamText, type ModelMessage, type UserContent } from "ai";
 import type { BackendToolCall, ContextStatus, ToolResult } from "../components/HydrateView/backendTypes";
 import type { MCPToolSchemaWithMetadata } from "../mcp/MCPServerManager";
-import { getModelDefaults, type TokenLimitOverrides } from "../modelLimits";
+import { getModelDefaults, type TokenLimitOverrides, type TokenLimits } from "../modelLimits";
 import { compactMessages, CompactionError } from "./context/compactor";
 import { microcompact } from "./context/microcompact";
 import { calculateContextStatus, estimateMessagesTokens } from "./context/tokens";
@@ -10,7 +10,7 @@ import { truncateHead } from "./context/truncateHead";
 import { CONTRACT } from "./contract";
 import { resolveContextLimits } from "./limits";
 import { classifyProviderError, isAbortError } from "./llm/errors";
-import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOf, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
+import { availableModels, ConfigError, getModel as defaultGetModel, isCustomModel, pickSummarizer, providerOf, providerOptionsFor, usesPlan, type ApiKeys } from "./llm/providers";
 import { streamToText } from "./oneShot";
 import { buildSystemPrompt } from "./prompts";
 import { runStep, stripOpenaiState, type StepResult } from "./step";
@@ -38,7 +38,11 @@ export interface SessionDeps {
 	keys: () => ApiKeys;
 	modelId: () => string;
 	limitOverrides: (modelId: string) => TokenLimitOverrides | undefined;
+	/** A model's own token limits, plan and model-list sizes included; absent means the built-in table. */
+	modelDefaults?: (modelId: string) => TokenLimits | undefined;
 	mcpTools: () => MCPToolSchemaWithMetadata[];
+	/** False drops the image tools for that model; absent means every model sees images. */
+	supportsImages?: (modelId: string) => boolean;
 	getModel?: typeof defaultGetModel; // injectable for tests
 }
 
@@ -131,7 +135,9 @@ export class AgentSession {
 		const modelId = deps.modelId();
 		const keys = deps.keys();
 		const overrides = deps.limitOverrides(modelId);
-		const { tools, mcpRouting } = buildToolSet(deps.mcpTools());
+		const { tools, mcpRouting } = buildToolSet(deps.mcpTools(), undefined, {
+			images: deps.supportsImages?.(modelId) ?? true,
+		});
 
 		const userContent: UserContent = [
 			{ type: "text", text: input.text },
@@ -159,9 +165,10 @@ export class AgentSession {
 			await persist();
 			throw abortError();
 		};
+		const customContext = isCustomModel(modelId) && keys.custom ? keys.custom : undefined;
 		// Logs the error class only; never message text, bodies, URLs, headers or chat content.
 		const reportError = (e: unknown): string => {
-			const info = classifyProviderError(e);
+			const info = classifyProviderError(e, customContext);
 			const status = (e as { statusCode?: unknown } | null)?.statusCode;
 			console.error("[Hydrate] agent error", {
 				type: info.type,
@@ -176,12 +183,13 @@ export class AgentSession {
 		};
 
 		const summarize = async (prompt: string, transcript: string, sig: AbortSignal): Promise<string> => {
-			const id = pickSummarizer(modelId, usesPlan(modelId, keys) ? (keys.openaiPlanModels ?? []) : undefined);
+			const id = pickSummarizer(modelId, availableModels(modelId, keys));
 			const r = streamText({
 				model: getModel(id, keys),
 				system: prompt,
 				prompt: transcript,
-				maxOutputTokens: getModelDefaults(id).output,
+				// A custom model has no built-in limits: use the configured ones; a listed model uses its catalog size.
+				maxOutputTokens: isCustomModel(id) ? resolveContextLimits(id, overrides).output : (deps.modelDefaults?.(id) ?? getModelDefaults(id)).output,
 				abortSignal: sig,
 				providerOptions: providerOptionsFor(id, { plan: usesPlan(id, keys) }),
 				maxRetries: 2,
@@ -192,7 +200,7 @@ export class AgentSession {
 
 		for (;;) {
 			if (signal.aborted) return abort();
-			const limits = resolveContextLimits(modelId, overrides);
+			const limits = resolveContextLimits(modelId, overrides, deps.modelDefaults?.(modelId));
 			const meta = this.record.contextMeta;
 
 			// Context passes work on a copy, committed only when the step succeeds.

@@ -34,8 +34,10 @@ import {
 import { needsInitialSave, normalizeSettings } from "./settingsDefaults";
 import { validSelectedModel, type OpenaiSource } from "./models";
 import { providerKeys } from "./providerKeys";
+import { refreshNotices, refreshProviderLists, type CatalogProvider, type ProviderModels } from "./modelCatalog";
 import { TokenKeeper, type ChatgptSession } from "./agent/llm/chatgptAuth";
-import { createNodeFetch } from "./agent/llm/nodeFetch";
+import { createNodeFetch, nodeFetch } from "./agent/llm/nodeFetch";
+import { fetchCustomModelList, fetchModelList } from "./agent/llm/modelLists";
 import type { PlanModel } from "./agent/llm/planModels";
 import type { ApiKeys } from "./agent/llm/providers";
 
@@ -126,6 +128,17 @@ export interface HydratePluginSettings {
 	chatgptPlanNoticeSeen: boolean;
 	// Email of the last ChatGPT sign-in, kept after sign-out as a login hint.
 	chatgptLastEmail: string;
+
+	// --- Custom OpenAI-compatible provider (Ollama, LM Studio, OpenRouter, ...) ---
+	customProviderEnabled: boolean;
+	customBaseUrl: string;
+	customModel: string;
+	customApiKey: string; // Sent only to customBaseUrl, and only when non-empty
+	customContextWindow: number;
+	customSupportsImages: boolean;
+
+	// Model lists read from each provider with the user's key, newest first.
+	providerModels: ProviderModels;
 }
 
 export const REACT_HOST_VIEW_TYPE = "hydrate-react-host"; // Define type for React host
@@ -156,6 +169,8 @@ export default class HydratePlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
+		// Model lists refresh in the background; startup and the view do not wait.
+		void this.refreshModelLists({ force: false });
 		// Set developmentPath dynamically based on the actual config directory
 		this.settings.developmentPath = this.manifest.dir || "";
 		this.conversationStore = new ConversationStore(
@@ -881,6 +896,30 @@ export default class HydratePlugin extends Plugin {
 		this.settings = normalizeSettings(raw);
 		// Save a newly made host id now, so it is the same on the next launch.
 		if (needsInitialSave(raw)) await this.saveSettings();
+	}
+
+	/**
+	 * Reads each keyed provider's model list (and the custom provider's) and saves it. A failed provider
+	 * keeps its old list. A forced (user-initiated) refresh shows one Notice per
+	 * failure, never the key; `force: false` (startup) skips lists fetched within
+	 * the last 24 h and stays quiet.
+	 */
+	async refreshModelLists(opts: { force: boolean; only?: CatalogProvider | "custom" }): Promise<void> {
+		const { changed, failures } = await refreshProviderLists({
+			settings: this.settings,
+			force: opts.force,
+			only: opts.only,
+			now: Date.now(),
+			fetchList: (provider, apiKey) => fetchModelList(provider, apiKey, nodeFetch),
+			fetchCustom: (baseUrl, apiKey) => fetchCustomModelList(baseUrl, apiKey, nodeFetch),
+		});
+		if (changed) {
+			await this.saveSettings();
+			this.settingTab?.refreshModelDropdown();
+			this.settingTab?.refreshCustomModelField();
+		}
+		for (const f of failures) devLog.debug(`Model list refresh failed (${f.provider}): ${f.message}`);
+		for (const text of refreshNotices(failures, opts.force)) new Notice(text);
 	}
 
 	async saveSettings() {

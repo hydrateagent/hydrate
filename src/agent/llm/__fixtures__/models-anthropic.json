@@ -1,0 +1,11 @@
+{
+  "data": [
+    { "type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "created_at": "2026-09-21T00:00:00Z", "lifecycle": "active", "line": "opus", "max_input_tokens": 1000000, "max_tokens": 32000 },
+    { "type": "model", "id": "claude-sonnet-5", "display_name": "Claude Sonnet 5", "created_at": "2026-06-10T00:00:00Z", "lifecycle": "active", "line": "sonnet", "max_input_tokens": 1000000, "max_tokens": 64000 },
+    { "type": "model", "id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5", "created_at": "2025-10-01T00:00:00Z", "lifecycle": "active", "line": "haiku", "max_input_tokens": 0, "max_tokens": 0 },
+    { "type": "model", "id": "claude-3-opus-20240229", "display_name": "Claude 3 Opus", "created_at": "2024-02-29T00:00:00Z", "lifecycle": "retired", "line": "opus", "max_input_tokens": 200000, "max_tokens": 4096 }
+  ],
+  "first_id": "claude-opus-5-5",
+  "has_more": false,
+  "last_id": "claude-3-opus-20240229"
+}

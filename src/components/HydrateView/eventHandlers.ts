@@ -21,6 +21,7 @@ import {
 	saveImageToVault,
 } from "./imageUtils";
 import { StoredImageAttachment } from "../../types";
+import { customImageRefusal } from "../../models";
 import { combineMessageContent, formatFileInjection } from "./chatPayload";
 
 // Define types for clarity if needed, e.g., for state or complex parameters
@@ -68,10 +69,19 @@ export const handleClear = (view: HydrateView): void => {
 	view.textInput.focus();
 };
 
+/** Shows the refusal and returns true when the selected custom model is set up without image support. */
+function refuseImages(view: HydrateView): boolean {
+	const refusal = customImageRefusal(view.plugin.settings, view.plugin.getSelectedModel());
+	if (!refusal) return false;
+	addMessageToChat(view, "system", refusal, true);
+	return true;
+}
+
 /**
  * Handles image files dropped into the input area.
  */
 async function handleImageDrop(view: HydrateView, files: File[]): Promise<void> {
+	if (refuseImages(view)) return;
 	const { attachments, errors } = await processImageFiles(files);
 
 	// Show errors if any
@@ -100,6 +110,7 @@ export const handlePaste = async (view: HydrateView, event: ClipboardEvent): Pro
 
 	// Prevent default paste behavior for images
 	event.preventDefault();
+	if (refuseImages(view)) return;
 
 	const { attachments, errors } = await processImageFiles(imageFiles);
 
@@ -319,6 +330,9 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 		handleSuggestionSelect(view, view.activeSuggestionIndex);
 		return;
 	}
+
+	// Images attached before switching to a custom model without image support stay attached.
+	if (view.attachedImages.length > 0 && refuseImages(view)) return;
 
 	const originalMessageContent = view.textInput.value.trim();
 

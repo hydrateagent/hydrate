@@ -77,3 +77,18 @@ describe("toBackendToolCall", () => {
 		expect(r.mcp_info).toEqual({ server_id: "s1", server_name: "Server One", is_mcp_tool: true });
 	});
 });
+
+describe("buildToolSet images option", () => {
+	it("drops the image tools when images is false", () => {
+		const { tools } = buildToolSet([], () => {}, { images: false });
+		expect(tools).not.toHaveProperty("readImage");
+		expect(tools).not.toHaveProperty("fetchImage");
+		expect(Object.keys(tools)).toHaveLength(names.length - 2);
+	});
+	it("keeps both when images is true or omitted", () => {
+		for (const t of [buildToolSet([], () => {}, { images: true }).tools, buildToolSet([]).tools]) {
+			expect(t).toHaveProperty("readImage");
+			expect(t).toHaveProperty("fetchImage");
+		}
+	});
+});

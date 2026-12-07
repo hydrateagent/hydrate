@@ -55,7 +55,7 @@ describe("keyFormatWarning", () => {
 
 describe("PROVIDER_LABEL", () => {
 	it("labels each provider", () => {
-		expect(PROVIDER_LABEL).toEqual({ openai: "OpenAI", anthropic: "Anthropic", google: "Google" });
+		expect(PROVIDER_LABEL).toEqual({ openai: "OpenAI", anthropic: "Anthropic", google: "Google", custom: "Custom" });
 	});
 });
 
@@ -68,5 +68,21 @@ describe("modelKeyWarning", () => {
 
 	it("returns null when the model's key is set", () => {
 		expect(modelKeyWarning("gpt-6-luna", { openai: "sk-x", anthropic: "", google: "" })).toBeNull();
+	});
+});
+
+describe("custom provider keys", () => {
+	const none = { openai: "", anthropic: "", google: "" };
+	it("is missing only without keys.custom", () => {
+		expect(missingKeyFor("custom:m", none)).toBe("custom");
+		expect(missingKeyFor("custom:m", { ...none, custom: { baseUrl: "http://h", apiKey: "", model: "m" } })).toBeNull();
+	});
+	it("has no key format warning", () => {
+		expect(keyFormatWarning("custom", "anything")).toBeNull();
+	});
+	it("explains the missing configuration", () => {
+		expect(modelKeyWarning("custom:m", none)).toBe(
+			"Set a base URL and model for the custom provider in Settings → Hydrate.",
+		);
 	});
 });

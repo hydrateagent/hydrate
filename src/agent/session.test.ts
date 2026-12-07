@@ -287,6 +287,33 @@ describe("AgentSession", () => {
 		expect(json(model.doStreamCalls[0].prompt)).toContain(CONTRACT.summarizationPrompt.slice(0, 40));
 	});
 
+	it("caps the summary at the catalog's output size for the summarizer model", async () => {
+		const model = scripted([{ text: "ok" }]);
+		const summarizer = new MockLanguageModelV4({
+			doStream: async () => ({ stream: convertArrayToReadableStream(stepChunks({ text: "- did things" }) as never[]) }),
+		});
+		const { store, deps } = setup({ model, summarizer, overrides: { input: 40_000, output: 1_000 } });
+		deps.modelDefaults = (id) => (id === "gpt-6-luna" ? { input: 1_050_000, output: 4_096 } : undefined);
+		await seed(store, "ac2", heavyHistory(10), { lastUsage: { inputTokens: 39_000, outputTokens: 0 } });
+		const s = await AgentSession.open(deps, "ac2", {});
+		await s.send({ text: "continue" }, hooks().h, signal());
+		expect(summarizer.doStreamCalls[0].maxOutputTokens).toBe(4_096);
+	});
+
+	it("uses a listed model's window above the built-in fallback without compacting early", async () => {
+		const model = scripted([{ text: "ok" }]);
+		const summarizer = new MockLanguageModelV4({
+			doStream: async () => ({ stream: convertArrayToReadableStream(stepChunks({ text: "- did things" }) as never[]) }),
+		});
+		const sizes = { input: 1_000_000, output: 128_000 };
+		const { store, deps } = setup({ model, summarizer, modelId: "claude-opus-6", overrides: sizes });
+		deps.modelDefaults = (id) => (id === "claude-opus-6" ? sizes : undefined);
+		await seed(store, "cw", heavyHistory(10), { lastUsage: { inputTokens: 300_000, outputTokens: 0 } });
+		const s = await AgentSession.open(deps, "cw", {});
+		await s.send({ text: "continue" }, hooks().h, signal());
+		expect(summarizer.doStreamCalls).toHaveLength(0);
+	});
+
 	it("autocompact replaces history with summary", async () => {
 		const model = scripted([{ text: "ok" }]);
 		const summarizer = new MockLanguageModelV4({
@@ -423,6 +450,32 @@ describe("AgentSession", () => {
 		expect(log.agent).toHaveLength(1);
 		expect(log.agent[0]).toContain("rate-limiting");
 		expect(log.agent[0]).not.toContain("429");
+	});
+
+	it("drops the image tools for a custom model without image support", async () => {
+		const toolNames = async (supportsImages?: (id: string) => boolean) => {
+			const model = scripted([{ text: "ok" }]);
+			const { deps } = setup({ model });
+			const s = await AgentSession.open({ ...deps, ...(supportsImages ? { supportsImages } : {}) }, null, {});
+			await s.send({ text: "hi" }, hooks().h, signal());
+			return (model.doStreamCalls[0].tools ?? []).map((t) => t.name);
+		};
+		expect(await toolNames()).toContain("readImage");
+		expect(await toolNames(() => true)).toContain("readImage");
+		expect(await toolNames(() => false)).not.toContain("readImage");
+	});
+
+	it("shows the custom unreachable message with the base URL", async () => {
+		const model = scripted([new APICallError({ message: "Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11434", url: "x", requestBodyValues: {}, isRetryable: false })]);
+		const { deps } = setup({
+			model,
+			modelId: "custom:qwen3:32b",
+			keys: { openai: "", anthropic: "", google: "", custom: { baseUrl: "http://localhost:11434/v1", apiKey: "", model: "qwen3:32b" } },
+		});
+		const s = await AgentSession.open(deps, null, {});
+		const { h, log } = hooks();
+		await s.send({ text: "hi" }, h, signal());
+		expect(log.agent).toEqual(["Could not reach http://localhost:11434/v1. Is the server running?"]);
 	});
 
 	it("missing key shows configuration error", async () => {

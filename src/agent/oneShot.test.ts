@@ -28,6 +28,11 @@ function mockModel(content: { type: string; text: string }[], finish = "stop") {
 const keys = { openai: "k", anthropic: "k", google: "k" };
 
 describe("generateOnce", () => {
+	it("requests the given maxOutputTokens instead of the model default", async () => {
+		const model = mockModel([{ type: "text", text: "x" }]);
+		await generateOnce({ modelId: "custom:m", keys, system: "s", prompt: "p", maxOutputTokens: 2048, getModel: () => model });
+		expect(model.doStreamCalls[0].maxOutputTokens).toBe(2048);
+	});
 	it("returns text parts only, dropping reasoning", async () => {
 		const model = mockModel([
 			{ type: "reasoning", text: "r" },

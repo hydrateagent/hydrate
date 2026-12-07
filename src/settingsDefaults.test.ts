@@ -36,6 +36,13 @@ describe("normalizeSettings", () => {
 		});
 	});
 
+	it("adds an empty providerModels and keeps a saved catalog", () => {
+		expect(normalizeSettings(null).providerModels).toEqual({});
+		const saved = { anthropic: { fetchedAt: 5, models: [{ id: "claude-opus-6", displayName: "Opus 6" }] } };
+		expect(normalizeSettings({ providerModels: saved }).providerModels).toEqual(saved);
+		expect(normalizeSettings({ providerModels: "bad" }).providerModels).toEqual({});
+	});
+
 	it("drops removed backend and license settings from loaded data", () => {
 		const result = normalizeSettings({
 			backendUrl: "x",
@@ -363,5 +370,26 @@ describe("model upgrades", () => {
 	it("trims provider API keys", () => {
 		const s = normalizeSettings({ openaiApiKey: "sk-a\n", anthropicApiKey: "  sk-b ", googleApiKey: "g\r\n" });
 		expect([s.openaiApiKey, s.anthropicApiKey, s.googleApiKey]).toEqual(["sk-a", "sk-b", "g"]);
+	});
+
+	it("fills the custom provider defaults", () => {
+		const s = normalizeSettings({});
+		expect([
+			s.customProviderEnabled,
+			s.customBaseUrl,
+			s.customModel,
+			s.customApiKey,
+			s.customContextWindow,
+			s.customSupportsImages,
+		]).toEqual([false, "", "", "", 32768, false]);
+	});
+	it("drops a saved custom model list that has no base URL and keeps one that does", () => {
+		const keep = { fetchedAt: 1, baseUrl: "http://h/v1", models: [] };
+		expect(normalizeSettings({ providerModels: { custom: { fetchedAt: 1, models: [] } } }).providerModels.custom).toBeUndefined();
+		expect(normalizeSettings({ providerModels: { custom: keep } }).providerModels.custom).toEqual(keep);
+	});
+	it("keeps saved custom provider values", () => {
+		const s = normalizeSettings({ customProviderEnabled: true, customBaseUrl: "http://h/v1", customContextWindow: 8192 });
+		expect([s.customProviderEnabled, s.customBaseUrl, s.customContextWindow]).toEqual([true, "http://h/v1", 8192]);
 	});
 });
