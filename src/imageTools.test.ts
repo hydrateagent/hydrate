@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSupportedMime, mimeTypeForPath, validateImageUrl } from "./imageTools";
+import { isSupportedMime, isSvgMime, isSvgPath, mimeTypeForPath, validateImageUrl } from "./imageTools";
 
 describe("mimeTypeForPath", () => {
 	it("maps supported extensions case-insensitively", () => {
@@ -36,5 +36,20 @@ describe("isSupportedMime", () => {
 		expect(isSupportedMime("image/webp")).toBe(true);
 		expect(isSupportedMime("image/svg+xml")).toBe(false);
 		expect(isSupportedMime("image/avif")).toBe(false);
+	});
+});
+
+describe("svg detection", () => {
+	it("isSvgMime matches only image/svg+xml", () => {
+		expect(isSvgMime("image/svg+xml")).toBe(true);
+		expect(isSvgMime("image/png")).toBe(false);
+	});
+
+	it("isSvgPath checks the path, ignoring case, query and hash", () => {
+		expect(isSvgPath("https://x.org/a.SVG?v=2")).toBe(true);
+		expect(isSvgPath("https://x.org/a.svg#top")).toBe(true);
+		expect(isSvgPath("diagrams/flow.svg")).toBe(true);
+		expect(isSvgPath("a.svg.png")).toBe(false);
+		expect(isSvgPath("https://x.org/page?file=a.svg")).toBe(false);
 	});
 });
