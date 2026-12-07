@@ -23,6 +23,15 @@ const history = (n: number): ModelMessage[] => [
 const signal = () => new AbortController().signal;
 const fake = (reply = "- explored a.md\n- decided X") => vi.fn(async (_p: string, _t: string, _s: AbortSignal) => reply);
 
+describe("renderTranscript surrogate guard", () => {
+	it("does not leave a lone high surrogate at the 8000 cut", () => {
+		const text = "a".repeat(7_999) + "\u{1F600}tail";
+		const out = renderTranscript([{ role: "user", content: text }]);
+		expect(out).not.toMatch(/[\ud800-\udbff]$/);
+		expect(out.endsWith("a")).toBe(true);
+	});
+});
+
 describe("compactMessages", () => {
 	it("produces system, summary, safe tail", async () => {
 		const msgs = history(10);

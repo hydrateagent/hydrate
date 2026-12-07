@@ -292,6 +292,7 @@ describe("AgentSession", () => {
 		const call = summarizer.doGenerateCalls[0];
 		expect(json(call.prompt)).toContain(CONTRACT.summarizationPrompt.slice(0, 40));
 		expect(call.maxOutputTokens).toBe(32_768);
+		expect((call.providerOptions as { openai?: { store?: boolean } } | undefined)?.openai?.store).toBe(false);
 		const sent = promptOf(model, 0);
 		expect(sent[0].role).toBe("system");
 		expect(json(sent[1])).toContain("- did things");
@@ -325,6 +326,25 @@ describe("AgentSession", () => {
 		await s.send({ text: "more" }, hooks().h, signal());
 		expect(summarizer.doGenerateCalls.length).toBe(4); // reset by the new send
 		expect((await saved(store, "br")).contextMeta.compactFailures).toBe(1);
+	});
+
+	it("logs only type, status and name on a provider error", async () => {
+		const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const model = scripted([
+				new APICallError({ message: "SECRET-MSG boom", url: "https://x/SECRET-URL", requestBodyValues: { chat: "SECRET-BODY" }, statusCode: 500, isRetryable: false, responseBody: "SECRET-RESP" }),
+			]);
+			const { store, deps } = setup({ model });
+			await seed(store, "le", [{ role: "system", content: "sys" }]);
+			const s = await AgentSession.open(deps, "le", {});
+			await s.send({ text: "hi" }, hooks().h, signal());
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(spy.mock.calls[0][0]).toBe("[Hydrate] agent error");
+			expect(spy.mock.calls[0][1]).toEqual({ type: "unknown", statusCode: 500, name: "AI_APICallError" });
+			expect(json(spy.mock.calls)).not.toMatch(/SECRET/);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	it("compact failure count survives a failed turn", async () => {

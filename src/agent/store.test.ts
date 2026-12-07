@@ -165,6 +165,17 @@ describe("ConversationStore", () => {
 		expect((await store.load("c1")).record).toBeNull();
 	});
 
+	it("delete also removes the tmp and quarantined files", async () => {
+		const files = new MemFiles();
+		const store = new ConversationStore(files, DIR);
+		await store.save(newRecord("c1", "m", "s"));
+		files.files.set(`${DIR}/c1.json.tmp`, "x");
+		files.files.set(`${DIR}/c1.corrupt.json`, "x");
+		await store.delete("c1");
+		expect([...files.files.keys()].filter((k) => k.includes("c1"))).toEqual([]);
+		await expect(store.delete("c1")).resolves.toBeUndefined(); // missing files are ignored
+	});
+
 	it("rejects ids that escape the directory", async () => {
 		const store = new ConversationStore(new MemFiles(), DIR);
 		for (const id of ["../x", "a/b", "a\\b", ".."]) {

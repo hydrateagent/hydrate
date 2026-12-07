@@ -115,6 +115,12 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 	delete legacy.apiKey;
 	delete legacy.licenseKey;
 
+	// Pasted keys often carry a trailing newline or spaces.
+	for (const field of ["openaiApiKey", "anthropicApiKey", "googleApiKey"] as const) {
+		const v: unknown = settings[field];
+		if (typeof v === "string") settings[field] = v.trim();
+	}
+
 	// Upgrade saved selections while retaining provider and workload tier.
 	const modelUpgrades: Record<string, HydratePluginSettings["selectedModel"]> = {
 		"gpt-5.5": "gpt-6-astra",

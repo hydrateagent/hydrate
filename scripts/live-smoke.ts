@@ -11,6 +11,7 @@
 import type { LanguageModel } from "ai";
 import { AgentSession, type SessionHooks } from "../src/agent/session";
 import { ConversationStore, type ConversationFiles } from "../src/agent/store";
+import { classifyProviderError } from "../src/agent/llm/errors";
 import { getModel as defaultGetModel, type ApiKeys } from "../src/agent/llm/providers";
 import type { BackendToolCall, ToolResult } from "../src/components/HydrateView/backendTypes";
 
@@ -154,7 +155,7 @@ async function runProvider(t: (typeof TARGETS)[number], key: string): Promise<bo
 
 	const checks: [string, boolean, string?][] = [
 		[">= 2 model calls", firstSendCalls >= 2, `${firstSendCalls} calls, tools: ${toolsCalled.join(",") || "none"}`],
-		["no provider error", thrown === null && firstSendMessages === 0, thrown ? "send threw" : `${firstSendMessages} agent message(s)`],
+		["no provider error", thrown === null && firstSendMessages === 0, thrown ? `send threw: ${classifyProviderError(thrown).userMessage.split(key).join("***")}` : `${firstSendMessages} agent message(s)`],
 		["second send succeeds", secondOk],
 	];
 	if (t.provider === "google") checks.push(["thinking deltas seen", thinkingChars > 0, `${thinkingChars} chars`]);
@@ -171,7 +172,7 @@ async function runProvider(t: (typeof TARGETS)[number], key: string): Promise<bo
 	}
 	if (!ok && agentMessages.length) {
 		// Provider error text is safe to print; it never contains the key.
-		for (const m of agentMessages) console.log(`      agent message: ${m.replace(key, "***")}`);
+		for (const m of agentMessages) console.log(`      agent message: ${m.split(key).join("***")}`);
 	}
 	return ok;
 }

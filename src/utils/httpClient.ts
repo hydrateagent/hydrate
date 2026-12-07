@@ -28,9 +28,8 @@ export async function httpRequest(
 
 	try {
 		// Obsidian's requestUrl buffers the entire response and cannot expose
-		// a ReadableStream, which the chat transport needs for SSE
-		// (see src/utils/sseClient.ts). This is the one place fetch is
-		// required; every non-streaming call uses requestUrl.
+		// a ReadableStream, which streaming model responses need. This is the
+		// one place fetch is required; every non-streaming call uses requestUrl.
 		const response = await fetch(url, {
 			method,
 			headers,

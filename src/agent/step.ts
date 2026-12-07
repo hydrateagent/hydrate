@@ -124,6 +124,7 @@ export async function runStep(opts: {
 		abortSignal: opts.signal,
 		maxRetries: 2,
 		allowSystemInMessages: true,
+		onError: () => {}, // errors surface as stream parts; the SDK default would log the full error (message text)
 	});
 
 	let text = "";

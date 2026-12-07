@@ -88,7 +88,15 @@ export class ConversationStore {
 	}
 
 	async delete(id: string): Promise<void> {
-		await this.files.remove(this.path(id));
+		const paths = [this.path(id), this.path(id, ".json.tmp"), this.path(id, ".corrupt.json")];
+		await this.files.remove(paths[0]);
+		for (const p of paths.slice(1)) {
+			try {
+				await this.files.remove(p);
+			} catch {
+				// leftover files may not exist
+			}
+		}
 	}
 }
 

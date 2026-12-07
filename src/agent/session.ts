@@ -10,7 +10,7 @@ import { truncateHead } from "./context/truncateHead";
 import { CONTRACT } from "./contract";
 import { resolveContextLimits } from "./limits";
 import { classifyProviderError, isAbortError } from "./llm/errors";
-import { ConfigError, getModel as defaultGetModel, pickSummarizer, type ApiKeys } from "./llm/providers";
+import { ConfigError, getModel as defaultGetModel, pickSummarizer, providerOptionsFor, type ApiKeys } from "./llm/providers";
 import { buildSystemPrompt } from "./prompts";
 import { runStep, type StepResult } from "./step";
 import { newRecord, seedFromTurns, type ConversationRecord, type ConversationStore } from "./store";
@@ -139,6 +139,17 @@ export class AgentSession {
 			await persist();
 			throw abortError();
 		};
+		// Logs the error class only; never message text, bodies, URLs, headers or chat content.
+		const reportError = (e: unknown): string => {
+			const info = classifyProviderError(e);
+			const status = (e as { statusCode?: unknown } | null)?.statusCode;
+			console.error("[Hydrate] agent error", {
+				type: info.type,
+				statusCode: typeof status === "number" ? status : undefined,
+				name: e instanceof Error ? e.name : typeof e,
+			});
+			return info.userMessage;
+		};
 		const fail = async (message: string): Promise<void> => {
 			await persist();
 			await hooks.onAgentMessage(message);
@@ -152,6 +163,8 @@ export class AgentSession {
 				prompt: transcript,
 				maxOutputTokens: getModelDefaults(id).output,
 				abortSignal: sig,
+				providerOptions: providerOptionsFor(id),
+				maxRetries: 2,
 			});
 			return r.text;
 		};
@@ -215,7 +228,7 @@ export class AgentSession {
 			} catch (e) {
 				if (isAbortError(e) || signal.aborted) return abort();
 				if (e instanceof ConfigError) return fail(`Configuration error: ${e.message}`);
-				return fail(classifyProviderError(e).userMessage);
+				return fail(reportError(e));
 			}
 
 			messages = [...messages, ...step.responseMessages];
@@ -238,7 +251,7 @@ export class AgentSession {
 				results = await hooks.executeToolCalls(step.toolCalls.map((c) => toBackendToolCall(c, mcpRouting)));
 			} catch (e) {
 				if (isAbortError(e) || signal.aborted) return abort();
-				return fail(classifyProviderError(e).userMessage);
+				return fail(reportError(e));
 			}
 			const provided = new Set(
 				results.filter((r) => r && typeof r.id === "string" && "result" in r).map((r) => r.id),

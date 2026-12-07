@@ -273,4 +273,9 @@ describe("model upgrades", () => {
 		} });
 		expect(upgraded.modelTokenLimits["gpt-6-luna"]).toEqual({ output: 8192 });
 	});
+
+	it("trims provider API keys", () => {
+		const s = normalizeSettings({ openaiApiKey: "sk-a\n", anthropicApiKey: "  sk-b ", googleApiKey: "g\r\n" });
+		expect([s.openaiApiKey, s.anthropicApiKey, s.googleApiKey]).toEqual(["sk-a", "sk-b", "g"]);
+	});
 });

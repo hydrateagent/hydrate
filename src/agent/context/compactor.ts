@@ -83,7 +83,11 @@ function messageText(msg: ModelMessage): string {
 		const list = `[tool calls: ${calls.join(", ")}]`;
 		text = text ? `${text}\n${list}` : list;
 	}
-	return text.slice(0, MAX_CHARS_PER_MESSAGE);
+	if (text.length <= MAX_CHARS_PER_MESSAGE) return text;
+	let end = MAX_CHARS_PER_MESSAGE;
+	const last = text.charCodeAt(end - 1);
+	if (last >= 0xd800 && last <= 0xdbff) end--; // drop a lone high surrogate at the cut
+	return text.slice(0, end);
 }
 
 export function renderTranscript(messages: ModelMessage[]): string {
