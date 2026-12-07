@@ -338,21 +338,28 @@ describe("TokenKeeper", () => {
 		expect(save).not.toHaveBeenCalled();
 	});
 
-	it("does not write back when the user signed in again mid-refresh", async () => {
+	it("returns the new session's token without writing back when the user signed in again mid-refresh", async () => {
 		let resolveFetch: (r: Response) => void = () => {};
 		const fetchImpl = vi.fn(
 			() => new Promise<Response>((res) => (resolveFetch = res)),
 		);
 		const { keeper, save } = setup(session(), fetchImpl as unknown as typeof fetch);
-		const p = caught(keeper.accessToken());
+		const p = keeper.accessToken();
 		await Promise.resolve();
-		await save(session({ refreshToken: "rt-fresh-login" }));
+		await save(session({ refreshToken: "rt-fresh-login", accessToken: "at-fresh-login" }));
 		save.mockClear();
 		resolveFetch(
 			jsonResponse({ access_token: "at-new", refresh_token: "rt-new", expires_in: 3600 }),
 		);
-		expect((await p).code).toBe("not_signed_in");
+		expect(await p).toBe("at-fresh-login");
 		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("signOut clears the saved session", async () => {
+		const { keeper, save, get } = setup(session(), vi.fn() as unknown as typeof fetch);
+		await keeper.signOut();
+		expect(save).toHaveBeenCalledWith(null);
+		expect(get()).toBeNull();
 	});
 
 	it("forceRefresh skips the refresh when the stored token is not the rejected one", async () => {
@@ -454,6 +461,19 @@ describe("revoke", () => {
 			token_type_hint: "refresh_token",
 			client_id: "oaiapp_abc",
 		});
+	});
+
+	it("does not post the token to a revocation endpoint off auth.openai.com or without https", async () => {
+		for (const endpoint of [
+			"https://evil.example/revoke",
+			"http://auth.openai.com/revoke",
+			"https://auth.openai.com.evil.example/revoke",
+			"not a url",
+		]) {
+			const fetchImpl = vi.fn(async () => jsonResponse({ revocation_endpoint: endpoint }));
+			await revoke(fetchImpl as unknown as typeof fetch, session());
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+		}
 	});
 
 	it("does nothing when discovery has no revocation endpoint", async () => {

@@ -258,6 +258,11 @@ export class TokenKeeper {
 		return this.refresh();
 	}
 
+	/** Clears the saved session, so settings show the user as signed out. */
+	async signOut(): Promise<void> {
+		await this.save(null);
+	}
+
 	private requireSession(): ChatgptSession {
 		const s = this.load();
 		if (!s) {
@@ -317,16 +322,16 @@ export class TokenKeeper {
 			);
 		}
 		const current = this.load();
-		if (
-			!current ||
-			current.refreshToken !== s.refreshToken ||
-			current.clientId !== s.clientId
-		) {
+		if (!current) {
 			throw new ChatgptAuthError(
 				"not_signed_in",
 				"Sign in with ChatGPT in Settings → Hydrate.",
 				true,
 			);
+		}
+		if (current.refreshToken !== s.refreshToken || current.clientId !== s.clientId) {
+			// The user signed in again during the refresh: use the new session as it is.
+			return current.accessToken;
 		}
 		const next: ChatgptSession = {
 			...s,
@@ -337,6 +342,16 @@ export class TokenKeeper {
 		};
 		await this.save(next);
 		return next.accessToken;
+	}
+}
+
+/** True for an https URL on the auth host (the only place a token may go). */
+function isAuthHostUrl(raw: string): boolean {
+	try {
+		const u = new URL(raw);
+		return u.protocol === "https:" && u.host === new URL(OPENAI_AUTH_HOST).host;
+	} catch {
+		return false;
 	}
 }
 
@@ -352,7 +367,7 @@ export async function revoke(
 		if (!disc.ok) return;
 		const meta = (await disc.json()) as { revocation_endpoint?: unknown };
 		const endpoint = meta.revocation_endpoint;
-		if (typeof endpoint !== "string" || !endpoint) return;
+		if (typeof endpoint !== "string" || !isAuthHostUrl(endpoint)) return;
 		await postForm(fetchImpl, endpoint, {
 			token: s.refreshToken,
 			token_type_hint: "refresh_token",
