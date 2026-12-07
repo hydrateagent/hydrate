@@ -21,7 +21,7 @@ import type { ApiKeys, Provider } from "../agent/llm/providers";
 import { providerOf } from "../agent/llm/providers";
 import {
 	keyFormatWarning,
-	missingKeyFor,
+	modelKeyWarning,
 	PROVIDER_LABEL,
 } from "../agent/llm/keys";
 import { MCPServerSettingsModal } from "./MCPServerSettingsModal"; // <<< IMPORT MCP SERVER MODAL
@@ -37,6 +37,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 	plugin: HydratePlugin;
 	startIndexingButton: ButtonComponent | null = null;
 	private mcpServersContainer: HTMLElement | null = null;
+	private modelKeyWarningEl: HTMLElement | null = null;
 	private serverStatusListeners = new Map<
 		string,
 		(...args: unknown[]) => void
@@ -115,11 +116,23 @@ export class HydrateSettingTab extends PluginSettingTab {
 		};
 	}
 
+	// Shows or hides the warning under the Default model dropdown for the
+	// currently selected model and saved keys.
+	private updateModelKeyWarning(): void {
+		const el = this.modelKeyWarningEl;
+		if (!el) return;
+		const warning = modelKeyWarning(
+			this.plugin.getSelectedModel(),
+			this.apiKeys(),
+		);
+		el.setText(warning ?? "");
+		el.toggle(warning !== null);
+	}
+
 	// One provider API key field. The input is a password field with a
 	// show/hide button. A key that does not look like the provider's
 	// format replaces the description with a warning (saving is never
-	// blocked). Leaving an edited field re-renders the tab so the
-	// default-model warning reflects the new key.
+	// blocked). Each edit also refreshes the default-model warning in place.
 	private renderApiKeyField(
 		containerEl: HTMLElement,
 		opts: {
@@ -139,19 +152,15 @@ export class HydrateSettingTab extends PluginSettingTab {
 
 		setting.addText((text) => {
 			let visible = false;
-			let edited = false;
 			text.setPlaceholder("API key")
 				.setValue(this.plugin.settings[opts.settingKey])
 				.onChange(async (value) => {
-					edited = true;
 					this.plugin.settings[opts.settingKey] = value.trim();
 					showDescription(value);
+					this.updateModelKeyWarning();
 					await this.plugin.saveSettings();
 				});
 			text.inputEl.type = "password";
-			text.inputEl.addEventListener("blur", () => {
-				if (edited) this.display();
-			});
 			// Add flat eye icon button
 			const eyeBtn = createEl("button");
 			eyeBtn.type = "button";
@@ -267,16 +276,10 @@ export class HydrateSettingTab extends PluginSettingTab {
 					});
 			});
 
-		const missingProvider = missingKeyFor(
-			this.plugin.getSelectedModel(),
-			this.apiKeys(),
-		);
-		if (missingProvider) {
-			containerEl.createEl("p", {
-				text: `No ${PROVIDER_LABEL[missingProvider]} key set. Add it below to use this model.`,
-				cls: "setting-item-description mod-warning",
-			});
-		}
+		this.modelKeyWarningEl = containerEl.createEl("p", {
+			cls: "setting-item-description mod-warning",
+		});
+		this.updateModelKeyWarning();
 
 		const selectedModelDefaults = getModelDefaults(
 			this.plugin.getSelectedModel(),

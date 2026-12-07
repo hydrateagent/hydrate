@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { keyFor, keyFormatWarning, missingKeyFor, PROVIDER_LABEL } from "./keys";
+import { keyFor, keyFormatWarning, missingKeyFor, modelKeyWarning, PROVIDER_LABEL } from "./keys";
 
 const keys = { openai: "o", anthropic: "a", google: "g" };
 
@@ -56,5 +56,17 @@ describe("keyFormatWarning", () => {
 describe("PROVIDER_LABEL", () => {
 	it("labels each provider", () => {
 		expect(PROVIDER_LABEL).toEqual({ openai: "OpenAI", anthropic: "Anthropic", google: "Google" });
+	});
+});
+
+describe("modelKeyWarning", () => {
+	it("names the provider whose key the model is missing", () => {
+		expect(modelKeyWarning("claude-sonnet-5", { openai: "x", anthropic: "", google: "" })).toBe(
+			"No Anthropic key set. Add it below to use this model.",
+		);
+	});
+
+	it("returns null when the model's key is set", () => {
+		expect(modelKeyWarning("gpt-6-luna", { openai: "sk-x", anthropic: "", google: "" })).toBeNull();
 	});
 });

@@ -34,3 +34,9 @@ export function keyFormatWarning(provider: Provider, key: string): string | null
 	if (trimmed.startsWith(prefix)) return null;
 	return `${PROVIDER_LABEL[provider]} keys usually start with "${prefix}". Check that you pasted the right key.`;
 }
+
+/** Settings-tab warning shown under the model dropdown, or null when the model's key is set. */
+export function modelKeyWarning(modelId: string, keys: ApiKeys): string | null {
+	const missing = missingKeyFor(modelId, keys);
+	return missing ? `No ${PROVIDER_LABEL[missing]} key set. Add it below to use this model.` : null;
+}
