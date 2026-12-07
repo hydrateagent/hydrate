@@ -55,7 +55,9 @@ const PLAN_CODE_TYPES: Record<string, ProviderErrorType> = {
 	subscription_sharing_user_unavailable: "plan_unavailable",
 	subscription_sharing_unsupported_capability: "plan_unsupported",
 };
-const PLAN_CODE_RE = /subscription_sharing_[a-z_]+/;
+const PLAN_CODE_FIELD_RE = /"code"\s*:\s*"(subscription_sharing_[a-z_]+)"/;
+const ANY_CODE_FIELD_RE = /"code"\s*:/;
+const PLAN_CODE_LOOSE_RE = /\bsubscription_sharing_[a-z_]+/;
 const PLAN_PARAM_RE = /"param"\s*:\s*"([^"]+)"/;
 
 /** True when an OpenAI error body carries the plan usage-limit code (so the caller can avoid retrying it). */
@@ -65,10 +67,21 @@ export function isPlanLimitBody(text: string): boolean {
 
 /** Plan error code and param from an APICallError body, a stream error object, or an Error carrying either. */
 function findPlanError(text: string): { type: ProviderErrorType; param: string | null } | null {
-	const code = PLAN_CODE_RE.exec(text)?.[0];
+	const field = PLAN_CODE_FIELD_RE.exec(text);
+	if (field) {
+		const type = PLAN_CODE_TYPES[field[1]];
+		if (!type) return null;
+		// The error object is flat: take `param` from the braces around the code.
+		const start = text.lastIndexOf("{", field.index);
+		const end = text.indexOf("}", field.index);
+		const scope = text.slice(start < 0 ? 0 : start, end < 0 ? undefined : end);
+		return { type, param: PLAN_PARAM_RE.exec(scope)?.[1] ?? null };
+	}
+	// Loose fallback only when no JSON `code` field names a different error.
+	if (ANY_CODE_FIELD_RE.test(text)) return null;
+	const code = PLAN_CODE_LOOSE_RE.exec(text)?.[0];
 	const type = code ? PLAN_CODE_TYPES[code] : undefined;
-	if (!type) return null;
-	return { type, param: PLAN_PARAM_RE.exec(text)?.[1] ?? null };
+	return type ? { type, param: PLAN_PARAM_RE.exec(text)?.[1] ?? null } : null;
 }
 
 // Deliberate change from the backend text: there is no server in the local plugin.

@@ -139,6 +139,15 @@ describe("ChatGPT plan errors", () => {
 		expect(classifyProviderError(new Error(JSON.stringify(o))).type).toBe("plan_not_eligible");
 		expect(classifyProviderError(Object.assign(new Error("outer"), { cause: o })).type).toBe("plan_not_eligible");
 	});
+	it("ignores a plan token echoed inside a non-plan error message", () => {
+		const b = JSON.stringify({ error: { message: "unknown value subscription_sharing_usage_limit_exceeded", code: "invalid_request_error", param: "x" } });
+		const r = classifyProviderError(apiError({ message: "Bad Request", statusCode: 400, responseBody: b }));
+		expect(r.type).toBe("unknown");
+	});
+	it("reads param from the same error object as the code", () => {
+		const b = JSON.stringify({ other: { param: "wrong" }, error: { code: "subscription_sharing_unsupported_capability", param: "top_p" } });
+		expect(classifyProviderError(apiError({ message: "x", statusCode: 400, responseBody: b })).userMessage).toContain("top_p.");
+	});
 	it("isPlanLimitBody detects the usage-limit code", () => {
 		expect(isPlanLimitBody(body("subscription_sharing_usage_limit_exceeded"))).toBe(true);
 		expect(isPlanLimitBody(body("rate_limit_exceeded"))).toBe(false);
