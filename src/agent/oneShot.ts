@@ -40,6 +40,8 @@ export async function generateOnce(opts: {
 	system: string;
 	prompt: string;
 	signal?: AbortSignal;
+	/** Overrides the model's default output budget (a custom model has none built in). */
+	maxOutputTokens?: number;
 	getModel?: typeof defaultGetModel;
 }): Promise<string> {
 	const model = (opts.getModel ?? defaultGetModel)(opts.modelId, opts.keys);
@@ -47,7 +49,7 @@ export async function generateOnce(opts: {
 		model,
 		system: opts.system,
 		prompt: opts.prompt,
-		maxOutputTokens: getModelDefaults(opts.modelId).output,
+		maxOutputTokens: opts.maxOutputTokens ?? getModelDefaults(opts.modelId).output,
 		providerOptions: providerOptionsFor(opts.modelId, { plan: usesPlan(opts.modelId, opts.keys) }),
 		abortSignal: opts.signal,
 		maxRetries: 2,

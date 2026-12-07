@@ -1,5 +1,7 @@
 import { generateOnce, OutputLimitError } from "../../agent/oneShot";
 import { ConfigError, isCustomModel, type ApiKeys } from "../../agent/llm/providers";
+import { resolveContextLimits } from "../../agent/limits";
+import { limitOverridesFor, type ModelSettings } from "../../models";
 import { classifyProviderError } from "../../agent/llm/errors";
 
 /** The slice of the view that generation needs (keeps this module free of obsidian imports). */
@@ -7,6 +9,7 @@ export interface ViewGenerationHost {
 	plugin: {
 		keys(): ApiKeys;
 		getSelectedModel(): string;
+		settings: ModelSettings;
 	};
 }
 
@@ -26,6 +29,10 @@ export async function generateViewText(
 		return await generate({
 			modelId,
 			keys,
+			// A custom model has no built-in output limit: use the configured one.
+			...(isCustomModel(modelId)
+				? { maxOutputTokens: resolveContextLimits(modelId, limitOverridesFor(view.plugin.settings, modelId)).output }
+				: {}),
 			system,
 			prompt,
 		});

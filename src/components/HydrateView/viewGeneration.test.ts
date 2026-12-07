@@ -9,6 +9,7 @@ const view = {
 	plugin: {
 		keys: () => ({ openai: "k", anthropic: "", google: "" }),
 		getSelectedModel: () => "gpt-6-luna",
+		settings: { openaiSource: "apiKey", chatgptPlanModels: [], modelTokenLimits: {} },
 	},
 } as never;
 
@@ -32,5 +33,45 @@ describe("generateViewText error mapping", () => {
 		await expect(generateViewText(view, "s", "p", failing(e))).rejects.toThrow(
 			classifyProviderError(e).userMessage,
 		);
+	});
+});
+
+describe("generateViewText output limit", () => {
+	const viewFor = (model: string, settings: Record<string, unknown>) =>
+		({
+			plugin: {
+				keys: () => ({ openai: "k", anthropic: "", google: "" }),
+				getSelectedModel: () => model,
+				settings: { openaiSource: "apiKey", chatgptPlanModels: [], modelTokenLimits: {}, ...settings },
+			},
+		}) as never;
+	const capture = () => {
+		const seen: { maxOutputTokens?: number }[] = [];
+		const generate = (async (o: { maxOutputTokens?: number }) => {
+			seen.push(o);
+			return "ok";
+		}) as never;
+		return { seen, generate };
+	};
+
+	it("asks a custom model for min(8192, window/4) output tokens", async () => {
+		const { seen, generate } = capture();
+		await generateViewText(viewFor("custom:m", { customContextWindow: 8192 }), "s", "p", generate);
+		expect(seen[0].maxOutputTokens).toBe(2048);
+	});
+	it("honours a saved output override for a custom model", async () => {
+		const { seen, generate } = capture();
+		await generateViewText(
+			viewFor("custom:m", { customContextWindow: 8192, modelTokenLimits: { "custom:m": { output: 1000 } } }),
+			"s",
+			"p",
+			generate,
+		);
+		expect(seen[0].maxOutputTokens).toBe(1000);
+	});
+	it("leaves a built-in model on its default", async () => {
+		const { seen, generate } = capture();
+		await generateViewText(viewFor("gpt-6-luna", {}), "s", "p", generate);
+		expect(seen[0].maxOutputTokens).toBeUndefined();
 	});
 });
