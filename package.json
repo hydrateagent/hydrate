@@ -1,6 +1,6 @@
 {
 	"name": "hydrate-plugin",
-	"version": "0.3.3",
+	"version": "0.3.4",
 	"description": "This is the hydrate plugin for Obsidian (https://obsidian.md)",
 	"main": "main.js",
 	"scripts": {
