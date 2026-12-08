@@ -1,7 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { App } from "obsidian";
 import { TFile } from "obsidian";
 import { toolReadFile, toolReadImage, toolFetchImage } from "./toolImplementations";
+import type { ImageCodec } from "../../imageResize";
+import { MAX_IMAGE_BYTES } from "../../imageTools";
+
+// jsdom has no createImageBitmap; small test images measure as 10×10 px.
+beforeAll(() => {
+	vi.stubGlobal("createImageBitmap", () => Promise.resolve({ width: 10, height: 10, close: () => undefined }));
+});
+
+/** A 4000×3000 image that encodes to 3 bytes. */
+const bigCodec: ImageCodec = {
+	decode: () =>
+		Promise.resolve({
+			width: 4000,
+			height: 3000,
+			draw: () => Promise.resolve(new Uint8Array([7, 7, 7]).buffer),
+			close: () => undefined,
+		}),
+};
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>';
 const fakePng = () => Promise.resolve(new Uint8Array([9, 9]).buffer);
@@ -86,6 +104,35 @@ describe("toolReadImage", () => {
 		expect(out.source).toBe("a.png");
 	});
 
+	it("resizes an image that is too large and tells the model", async () => {
+		const out = await toolReadImage(
+			fakeBinaryApp({ "big.png": new ArrayBuffer(MAX_IMAGE_BYTES + 1) }),
+			"big.png",
+			fakePng,
+			bigCodec,
+		);
+		expect(out.mime_type).toBe("image/png");
+		expect(out.data).toBe("BwcH");
+		expect(out.note).toBe("Resized from 4000×3000 to 2048×1536.");
+	});
+
+	it("refuses a vault image over 20 MB without reading it", async () => {
+		const app = fakeBinaryApp({ "huge.png": new ArrayBuffer(1) });
+		let read = false;
+		app.vault.getAbstractFileByPath = (p: string) => {
+			const f = new TFile();
+			f.path = p;
+			f.stat = { ctime: 0, mtime: 0, size: 20_000_001 };
+			return f;
+		};
+		app.vault.readBinary = () => {
+			read = true;
+			return Promise.resolve(new ArrayBuffer(1));
+		};
+		await expect(toolReadImage(app, "huge.png", fakePng, bigCodec)).rejects.toThrow(/too large/i);
+		expect(read).toBe(false);
+	});
+
 	it("throws on unsupported extensions and missing files", async () => {
 		const bytes = new Uint8Array([1]).buffer;
 		await expect(
@@ -136,6 +183,19 @@ describe("toolFetchImage", () => {
 		expect(out.mime_type).toBe("image/png");
 		expect(out.data).toBe("AQID");
 		expect(out.source).toBe("https://example.com/a.png");
+	});
+
+	it("resizes a large remote image", async () => {
+		const requester = (() =>
+			Promise.resolve({
+				status: 200,
+				headers: { "content-type": "image/jpeg" },
+				arrayBuffer: new ArrayBuffer(MAX_IMAGE_BYTES + 1),
+			})) as never;
+		const out = await toolFetchImage("https://example.com/photo.jpg", requester, fakePng, bigCodec);
+		expect(out.mime_type).toBe("image/jpeg");
+		expect(out.note).toBe("Resized from 4000×3000 to 2048×1536.");
+		expect(out.source).toBe("https://example.com/photo.jpg");
 	});
 
 	it("rejects non-image responses and bad status", async () => {

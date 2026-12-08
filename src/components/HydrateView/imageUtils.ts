@@ -1,5 +1,6 @@
 // src/components/HydrateView/imageUtils.ts
-import { App, normalizePath } from "obsidian";
+import { App, arrayBufferToBase64, normalizePath } from "obsidian";
+import { browserCodec, fitImage, MAX_SOURCE_BYTES, type ImageCodec } from "../../imageResize";
 import { ImageAttachment, StoredImageAttachment, ChatImage, isStoredImage } from "../../types";
 import { devLog } from "../../utils/logger";
 
@@ -11,21 +12,11 @@ export const SUPPORTED_IMAGE_TYPES = [
 	"image/gif",
 ];
 
-/** Maximum image size in bytes (5MB) */
-export const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
-
 /**
  * Check if a file is a supported image type
  */
 export function isSupportedImage(file: File): boolean {
 	return SUPPORTED_IMAGE_TYPES.includes(file.type);
-}
-
-/**
- * Check if a file is within size limits
- */
-export function isWithinSizeLimit(file: File): boolean {
-	return file.size <= MAX_IMAGE_SIZE;
 }
 
 /**
@@ -36,44 +27,32 @@ export function validateImage(file: File): string | null {
 	if (!isSupportedImage(file)) {
 		return `Unsupported image type: ${file.type}. Supported: PNG, JPEG, WebP, GIF`;
 	}
-	if (!isWithinSizeLimit(file)) {
-		const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-		return `Image too large: ${sizeMB}MB. Maximum: 5MB`;
+	if (file.size > MAX_SOURCE_BYTES) {
+		const mb = (n: number) => (n / 1_000_000).toFixed(1);
+		return `Image too large: ${mb(file.size)} MB. Maximum: ${mb(MAX_SOURCE_BYTES)} MB`;
 	}
 	return null;
 }
 
-/**
- * Convert a File to base64-encoded ImageAttachment
- */
-export function fileToImageAttachment(file: File): Promise<ImageAttachment> {
+function readFileBytes(file: File): Promise<ArrayBuffer> {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
-		reader.onload = () => {
-			// Validate result is a string (readAsDataURL always returns string, but be safe)
-			if (typeof reader.result !== "string") {
-				reject(new Error("FileReader result is not a string"));
-				return;
-			}
-			const result = reader.result;
-			// Result is "data:image/png;base64,ABC123..."
-			// Extract just the base64 part after the comma
-			const base64Data = result.split(",")[1];
-			if (!base64Data) {
-				reject(new Error("Failed to extract base64 data from image"));
-				return;
-			}
-			resolve({
-				data: base64Data,
-				mimeType: file.type,
-				filename: file.name,
-			});
-		};
-		reader.onerror = () => {
-			reject(new Error(`Failed to read image file: ${file.name}`));
-		};
-		reader.readAsDataURL(file);
+		reader.onload = () =>
+			reader.result instanceof ArrayBuffer
+				? resolve(reader.result)
+				: reject(new Error("FileReader result is not an ArrayBuffer"));
+		reader.onerror = () => reject(new Error(`Failed to read image file: ${file.name}`));
+		reader.readAsArrayBuffer(file);
 	});
+}
+
+/**
+ * Reads a File into an ImageAttachment, drawn smaller first when it is too
+ * large for the model (see fitImage).
+ */
+async function fileToImageAttachment(file: File, codec: ImageCodec): Promise<ImageAttachment> {
+	const fitted = await fitImage(await readFileBytes(file), file.type, codec);
+	return { data: arrayBufferToBase64(fitted.bytes), mimeType: fitted.mime, filename: file.name };
 }
 
 /**
@@ -115,7 +94,8 @@ export function extractImagesFromDataTransfer(
  * Returns array of attachments and array of error messages
  */
 export async function processImageFiles(
-	files: File[]
+	files: File[],
+	codec: ImageCodec = browserCodec,
 ): Promise<{ attachments: ImageAttachment[]; errors: string[] }> {
 	const attachments: ImageAttachment[] = [];
 	const errors: string[] = [];
@@ -128,7 +108,7 @@ export async function processImageFiles(
 		}
 
 		try {
-			const attachment = await fileToImageAttachment(file);
+			const attachment = await fileToImageAttachment(file, codec);
 			attachments.push(attachment);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "Unknown error";

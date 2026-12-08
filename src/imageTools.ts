@@ -4,6 +4,7 @@ export interface ImageToolResult {
 	mime_type: string;
 	data: string; // base64, no data: prefix
 	source: string; // vault path or URL
+	note?: string; // e.g. "Resized from 4000×3000 to 2048×1536.", shown to the model
 }
 
 export function isImageToolResult(v: unknown): v is ImageToolResult {

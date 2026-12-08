@@ -44,7 +44,8 @@ function pointerText(img: ImageToolResult): string {
 		.split("{source}")
 		.join(img.source || "image")
 		.split("{mime}")
-		.join(img.mime_type);
+		.join(img.mime_type)
+		.concat(img.note ? ` ${img.note}` : "");
 }
 
 function toolMessage(toolCallId: string, toolName: string, output: ToolOutput): ToolMessage {
