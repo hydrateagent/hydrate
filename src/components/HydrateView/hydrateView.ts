@@ -50,7 +50,8 @@ import {
 } from "./agentUi";
 import { AgentSession, type SessionDeps } from "../../agent/session";
 import { isAbortError } from "../../agent/llm/errors";
-import { customImageRefusal, limitOverridesFor, modelDefaultsFor } from "../../models";
+import { customImageRefusal, limitOverridesFor, modelDefaultsFor, modelOptions, selectedModelLabel } from "../../models";
+import { ModelSuggestModal } from "./ModelSuggestModal";
 
 export const HYDRATE_VIEW_TYPE = "hydrate-view";
 
@@ -74,6 +75,7 @@ export class HydrateView extends ItemView {
 	wasInitiallyAttached: boolean = false;
 	loadingIndicator: HTMLDivElement;
 	contextMeterEl: HTMLElement;
+	modelButtonEl: HTMLButtonElement;
 
 	// --- Slash Command State (Made public for utils & handlers) ---
 	suggestions: RegistryEntry[] = [];
@@ -341,10 +343,17 @@ export class HydrateView extends ItemView {
 		});
 		exportChatButton.createSpan({ text: "↓" });
 
-		// Status row: the context meter
+		// Status row: the model button and the context meter
 		const statusRow = inputSection.createDiv({
 			cls: "hydrate-status-row",
 		});
+
+		this.modelButtonEl = statusRow.createEl("button", {
+			cls: "hydrate-model-button",
+			attr: { title: "Change model", "aria-label": "Change model" },
+		});
+		this.modelButtonEl.addEventListener("click", () => this.openModelPicker());
+		this.updateModelButton();
 
 		// Create context meter (hidden until first context_status arrives)
 		this.contextMeterEl = statusRow.createDiv({
@@ -1085,6 +1094,21 @@ export class HydrateView extends ItemView {
 
 		// Restore the UI
 		this.restoreChatUI();
+	}
+
+	/** Shows the current model's picker label on the pane's model button. */
+	public updateModelButton(): void {
+		if (!this.modelButtonEl) return;
+		this.modelButtonEl.empty();
+		this.modelButtonEl.createSpan({ cls: "hydrate-model-button-label", text: selectedModelLabel(this.plugin.settings) });
+		this.modelButtonEl.createSpan({ cls: "hydrate-model-button-caret", text: "▾" });
+	}
+
+	private openModelPicker(): void {
+		const settings = this.plugin.settings;
+		new ModelSuggestModal(this.app, modelOptions(settings), this.plugin.getSelectedModel(), (id) => {
+			void this.plugin.setSelectedModel(id);
+		}).open();
 	}
 
 	/**

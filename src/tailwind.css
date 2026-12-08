@@ -4,11 +4,41 @@
 
 .hydrate-status-row {
 	display: flex;
-	justify-content: flex-end;
-	align-items: baseline;
+	justify-content: space-between;
+	align-items: center;
 	gap: 8px;
 }
+.hydrate-status-row button.hydrate-model-button {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	max-width: 60%;
+	font-size: 0.75em;
+	color: var(--text-muted);
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	padding: 2px 8px;
+	height: auto;
+	cursor: pointer;
+}
+.hydrate-status-row button.hydrate-model-button:hover {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+.hydrate-model-button-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.hydrate-model-button-caret {
+	flex-shrink: 0;
+}
 .hydrate-context-meter {
+	margin-left: auto;
+	flex-shrink: 0;
 	font-size: 0.75em;
 	color: var(--text-muted);
 	padding: 2px 8px;

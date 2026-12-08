@@ -915,7 +915,8 @@ export default class HydratePlugin extends Plugin {
 		});
 		if (changed) {
 			await this.saveSettings();
-			this.settingTab?.refreshModelDropdown();
+			if (this.settingTab) this.settingTab.refreshModelDropdown();
+			else this.refreshModelButtons();
 			this.settingTab?.refreshCustomModelField();
 		}
 		for (const f of failures) devLog.debug(`Model list refresh failed (${f.provider}): ${f.message}`);
@@ -924,6 +925,22 @@ export default class HydratePlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+	}
+
+	/** Saves the model chats use and shows it everywhere it appears. */
+	async setSelectedModel(id: string): Promise<void> {
+		this.settings.selectedModel = id;
+		await this.saveSettings();
+		this.refreshModelButtons();
+		// An open settings tab re-renders so its dropdown and token-limit fields follow.
+		if (this.settingTab?.containerEl.isConnected) this.settingTab.display();
+	}
+
+	/** Updates the model button in every Hydrate pane. */
+	refreshModelButtons(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(HYDRATE_VIEW_TYPE)) {
+			if (leaf.view instanceof HydrateView) leaf.view.updateModelButton();
+		}
 	}
 
 	// --- Helper function to get registry entries (for agent/slash commands) ---
