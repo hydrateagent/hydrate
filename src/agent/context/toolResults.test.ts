@@ -105,6 +105,14 @@ describe("buildToolResultMessages", () => {
 			],
 		});
 	});
+	it("a resize note follows the pointer text", () => {
+		const note = "Resized from 4000×3000 to 2048×1536.";
+		const msgs = buildToolResultMessages([{ id: "c1", result: { ...IMG, note } }], pending("c1"), "gpt-5.4-mini");
+		expect(outputOf(msgs[0])).toEqual({
+			type: "text",
+			value: `${render(CONTRACT.imageTexts.toolPointer, { source: "assets/form.png", mime: "image/png" })} ${note}`,
+		});
+	});
 	it("gpt: two results, second an image -> tool, tool, user; every image in the one companion", () => {
 		const img2 = { ...IMG, source: "b.png" };
 		const msgs = buildToolResultMessages(

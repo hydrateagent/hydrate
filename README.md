@@ -48,6 +48,12 @@ Use any server that speaks the OpenAI chat completions API, such as Ollama, LM S
 - Hydrate reads the model list from `<base URL>/models`, in the background when Obsidian starts and the saved list is more than a day old, when you change the base URL or key, and when you click **Refresh models**. Every model the server lists is offered, in the server's order. If the server is not running, one notice says so.
 - The key is sent only to the base URL, and only when you set one.
 
+### Images
+
+- The agent can see images in the vault, images at a web address, and images you drag or paste into the chat. SVG is converted to PNG first.
+- A large image is drawn smaller before it is sent: at most 2048 px on its longest side, and smaller again (down to 768 px) until it is under 1.5 MB. A PNG stays PNG when it fits; otherwise it is sent as JPEG. The agent is told the image was resized.
+- An image file or download over 20 MB is refused.
+
 ### Network use
 
 - Prompts, chat history and any vault content the agent reads are sent directly to the model provider you choose.

@@ -72,7 +72,7 @@
     },
     {
       "name": "readImage",
-      "description": "Reads an image file from the vault and returns it so you can SEE\n    it (png, jpg/jpeg, gif, webp, svg). SVG is converted to PNG before\n    you see it. Use this for embedded images like ![[diagram.png]] —\n    pass the image file's vault path. For text notes use readFile\n    instead.",
+      "description": "Reads an image file from the vault and returns it so you can SEE\n    it (png, jpg/jpeg, gif, webp, svg). SVG is converted to PNG before\n    you see it, and a large image is resized to fit. Use this for embedded images like ![[diagram.png]] —\n    pass the image file's vault path. For text notes use readFile\n    instead.",
       "parameters": {
         "properties": {
           "path": {
@@ -87,7 +87,7 @@
     },
     {
       "name": "fetchImage",
-      "description": "Downloads an external image by http/https URL and returns it so\n    you can SEE it (png, jpg/jpeg, gif, webp, svg). SVG is converted to\n    PNG before you see it. Use this for external image embeds in notes.\n    Not for web pages — this only works on image URLs.",
+      "description": "Downloads an external image by http/https URL and returns it so\n    you can SEE it (png, jpg/jpeg, gif, webp, svg). SVG is converted to\n    PNG before you see it, and a large image is resized to fit. Use this for external image embeds in notes.\n    Not for web pages — this only works on image URLs.",
       "parameters": {
         "properties": {
           "url": {

@@ -12,7 +12,6 @@ import { devLog } from "../../utils/logger";
 import { sliceFileContent } from "../../toolOutputLimits";
 import {
 	ImageToolResult,
-	MAX_IMAGE_BYTES,
 	isSupportedMime,
 	isSvgMime,
 	isSvgPath,
@@ -20,8 +19,26 @@ import {
 	validateImageUrl,
 } from "../../imageTools";
 import { rasterizeSvg, svgToPng, type SvgRasterizer } from "../../svgRaster";
+import { browserCodec, fitImage, MAX_SOURCE_BYTES, type ImageCodec } from "../../imageResize";
 
 const SUPPORTED_IMAGE_TYPES = "png, jpg/jpeg, gif, webp, svg";
+
+/** An image result, drawn smaller first when it is too large for the model. */
+async function fittedResult(
+	bytes: ArrayBuffer,
+	mime: string,
+	source: string,
+	codec: ImageCodec,
+): Promise<ImageToolResult> {
+	const fitted = await fitImage(bytes, mime, codec);
+	return {
+		type: "image",
+		mime_type: fitted.mime,
+		data: arrayBufferToBase64(fitted.bytes),
+		source,
+		...(fitted.note ? { note: fitted.note } : {}),
+	};
+}
 
 async function svgResult(
 	bytes: ArrayBuffer,
@@ -304,12 +321,15 @@ export async function applyPatchesToFile(
  * @param rasterize - Draws SVG as PNG (defaults to the browser canvas);
  *   overridable in tests.
  * @throws Error if the extension is unsupported, the file is not found,
- *   the file exceeds MAX_IMAGE_BYTES, or an SVG cannot be drawn.
+ *   the image is too large even when drawn smaller (see fitImage), or an
+ *   SVG cannot be drawn.
+ * @param codec - Decodes and resizes large images; overridable in tests.
  */
 export async function toolReadImage(
 	app: App,
 	path: string,
 	rasterize: SvgRasterizer = rasterizeSvg,
+	codec: ImageCodec = browserCodec,
 ): Promise<ImageToolResult> {
 	const initialNormalizedPath = path.startsWith("./")
 		? path.substring(2)
@@ -327,22 +347,16 @@ export async function toolReadImage(
 	if (!file || !(file instanceof TFile)) {
 		throw new Error(`Image file not found: ${finalNormalizedPath}`);
 	}
+	if (file.stat.size > MAX_SOURCE_BYTES) {
+		throw new Error(
+			`Image too large to load (${(file.stat.size / 1_000_000).toFixed(1)} MB > ${MAX_SOURCE_BYTES / 1_000_000} MB).`,
+		);
+	}
 	const buffer = await app.vault.readBinary(file);
 	if (svg) {
 		return svgResult(buffer, finalNormalizedPath, rasterize);
 	}
-	if (buffer.byteLength > MAX_IMAGE_BYTES) {
-		throw new Error(
-			`Image too large (${buffer.byteLength} bytes > ` +
-				`${MAX_IMAGE_BYTES}). Ask the user to attach it instead.`,
-		);
-	}
-	return {
-		type: "image",
-		mime_type: mime as string,
-		data: arrayBufferToBase64(buffer),
-		source: finalNormalizedPath,
-	};
+	return fittedResult(buffer, mime as string, finalNormalizedPath, codec);
 }
 
 /**
@@ -355,13 +369,15 @@ export async function toolReadImage(
  * @param rasterize - Draws SVG as PNG (defaults to the browser canvas);
  *   overridable in tests.
  * @throws Error if the URL is invalid, the fetch fails, the response is
- *   not an image, the image exceeds MAX_IMAGE_BYTES, or an SVG cannot
- *   be drawn.
+ *   not an image, the image is too large even when drawn smaller (see
+ *   fitImage), or an SVG cannot be drawn.
+ * @param codec - Decodes and resizes large images; overridable in tests.
  */
 export async function toolFetchImage(
 	url: string,
 	requester: typeof requestUrl = requestUrl,
 	rasterize: SvgRasterizer = rasterizeSvg,
+	codec: ImageCodec = browserCodec,
 ): Promise<ImageToolResult> {
 	const invalid = validateImageUrl(url);
 	if (invalid) {
@@ -387,16 +403,5 @@ export async function toolFetchImage(
 				`${SUPPORTED_IMAGE_TYPES})`,
 		);
 	}
-	const buffer = response.arrayBuffer;
-	if (buffer.byteLength > MAX_IMAGE_BYTES) {
-		throw new Error(
-			`Image too large (${buffer.byteLength} bytes > ${MAX_IMAGE_BYTES}).`,
-		);
-	}
-	return {
-		type: "image",
-		mime_type: mime,
-		data: arrayBufferToBase64(buffer),
-		source: url,
-	};
+	return fittedResult(response.arrayBuffer, mime, url, codec);
 }
