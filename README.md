@@ -18,6 +18,8 @@ Hydrate uses your own API key for OpenAI, Anthropic or Google. Add the key in th
 
 The model picker lists the current models of each provider whose key is set, read from that provider's model list. Hydrate updates these lists when Obsidian starts (when the saved list is more than a day old) and when you change a key. To update them at any time, click **Refresh models** under the model picker in Settings → Hydrate. Without a key, or until a list has been read, the picker shows Hydrate's built-in models for that provider.
 
+To change the model from the Hydrate pane, click the model name above the message box. Type part of a name to filter the list, then press Enter. The choice is the same setting as Settings → Hydrate → Default model.
+
 ### Use your ChatGPT plan
 
 You can use your ChatGPT plan instead of an OpenAI API key.

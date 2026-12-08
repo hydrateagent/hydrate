@@ -8,6 +8,7 @@ import {
 	modelDefaultsFor,
 	modelOptions,
 	validSelectedModel,
+	selectedModelLabel,
 	customImageRefusal,
 	type ModelSettings,
 } from "./models";
@@ -43,6 +44,21 @@ describe("modelOptions", () => {
 		expect(opts.map((o) => o.id)).not.toContain("o9-weird");
 		expect(opts.map((o) => o.id)).toContain("claude-sonnet-5");
 		expect(opts.map((o) => o.id)).toContain("gemini-3.8-flash");
+	});
+});
+
+describe("selectedModelLabel", () => {
+	it("is the picker label of the selected model", () => {
+		expect(selectedModelLabel(settings({ selectedModel: "claude-sonnet-5" }))).toBe(
+			modelOptions(settings()).find((o) => o.id === "claude-sonnet-5")?.label,
+		);
+	});
+	it("is the fallback model's label when the saved model is gone", () => {
+		expect(selectedModelLabel(settings({ selectedModel: "gpt-6.2-sol" }))).toBe("gpt-6-luna (OpenAI)");
+	});
+	it("is the id itself when no picker entry matches", () => {
+		const s = settings({ openaiSource: "chatgptPlan", chatgptPlanModels: [], selectedModel: "gpt-9-x" });
+		expect(selectedModelLabel(s)).toBe("gpt-9-x");
 	});
 });
 

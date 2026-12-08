@@ -143,6 +143,12 @@ export function validSelectedModel(s: ModelSettings): string {
 	return options[0]?.id ?? DEFAULT_MODEL;
 }
 
+/** The picker label of the model chats use; the id itself when no picker entry matches. */
+export function selectedModelLabel(s: ModelSettings): string {
+	const id = validSelectedModel(s);
+	return modelOptions(s).find((o) => o.id === id)?.label ?? id;
+}
+
 function planWindow(s: ModelSettings, id: string): number | undefined {
 	if (s.openaiSource !== "chatgptPlan") return undefined;
 	return s.chatgptPlanModels.find((m) => m.slug === id)?.contextWindow;

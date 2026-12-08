@@ -123,6 +123,8 @@ export class HydrateSettingTab extends PluginSettingTab {
 	// source; the custom model follows the custom provider fields) and
 	// selects the saved model, or the fallback when it is not offered.
 	refreshModelDropdown(): void {
+		// The pane buttons show the same model, so they follow every change made here.
+		this.plugin.refreshModelButtons();
 		const dropdown = this.modelDropdown;
 		if (!dropdown) return;
 		dropdown.selectEl.empty();
@@ -178,8 +180,9 @@ export class HydrateSettingTab extends PluginSettingTab {
 				.onChange(async (value) => {
 					this.plugin.settings[opts.settingKey] = value.trim();
 					showDescription(value);
-					this.updateModelKeyWarning();
 					await this.plugin.saveSettings();
+					// Whether a key is set decides which models the picker offers.
+					this.refreshModelDropdown();
 				});
 			text.inputEl.type = "password";
 			// Read the provider's models once the user leaves the field, not per keystroke.
