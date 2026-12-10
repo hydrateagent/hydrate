@@ -54,6 +54,14 @@ Use any server that speaks the OpenAI chat completions API, such as Ollama, LM S
 - A large image is drawn smaller before it is sent: at most 2048 px on its longest side, and smaller again (down to 768 px) until it is under 1.5 MB. A PNG stays PNG when it fits; otherwise it is sent as JPEG. The agent is told the image was resized.
 - An image file or download over 20 MB is refused.
 
+### Tasks
+
+- **New task** (the pen button) starts a task and stops nothing. Several tasks run at once, with no limit.
+- With two or more tasks, a task bar above the chat shows the current task's name and its state. Click the name to go to the task and its note. "N need you" or "M tasks" opens the switcher. The list button by the message box opens it too.
+- The switcher has a search box. It lists tasks that need you first, then other tasks, then saved chats. **✕** stops and closes a task.
+- A task you are not looking at never opens its note. It shows "Needs you", and its edit waits until you go to it. Only one review is open at a time.
+- The droplet icon in the ribbon shows how many tasks need you. Click it to go to the first one.
+
 ### Network use
 
 - Prompts, chat history and any vault content the agent reads are sent directly to the model provider you choose.

@@ -1,6 +1,7 @@
 // src/components/HydrateView/createViewHandler.ts
 import { TFile, MarkdownView } from "obsidian";
 import type { HydrateView } from "./hydrateView";
+import type { ChatTask } from "./chatTask";
 import { addMessageToChat, setLoadingState } from "./domUtils";
 import { devLog } from "../../utils/logger";
 import { REACT_HOST_VIEW_TYPE } from "../../main";
@@ -414,6 +415,7 @@ async function switchFileToReactView(
  */
 export async function handleCreateView(
 	view: HydrateView,
+	task: ChatTask,
 	message: string
 ): Promise<boolean> {
 	const description = extractViewDescription(message);
@@ -421,6 +423,7 @@ export async function handleCreateView(
 	if (!description) {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Please provide a description of the view you want to create.\n\nExample: /create-view card layout with images, title, and cooking time",
 			true
@@ -429,10 +432,11 @@ export async function handleCreateView(
 	}
 
 	// Get the currently active/attached file
-	const attachedFile = view.attachedFiles[0];
+	const attachedFile = task.attachedFiles[0];
 	if (!attachedFile) {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Please attach a markdown file first (can be blank - I'll generate sample content for you).",
 			true
@@ -443,7 +447,7 @@ export async function handleCreateView(
 	// Read the file content
 	const file = view.plugin.app.vault.getAbstractFileByPath(attachedFile);
 	if (!(file instanceof TFile)) {
-		addMessageToChat(view, "system", "Could not read the attached file.", true);
+		addMessageToChat(view, task, "system", "Could not read the attached file.", true);
 		return true;
 	}
 
@@ -457,11 +461,12 @@ export async function handleCreateView(
 	// If missing view name OR content is minimal, generate scaffold
 	if (!viewName || contentNeedsScaffolding) {
 		// Show user message first
-		addMessageToChat(view, "user", message);
+		addMessageToChat(view, task, "user", message);
 
-		setLoadingState(view, true);
+		setLoadingState(view, task, true);
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Generating sample structure for your view..."
 		);
@@ -472,9 +477,10 @@ export async function handleCreateView(
 		});
 
 		if (!scaffold) {
-			setLoadingState(view, false);
+			setLoadingState(view, task, false);
 			addMessageToChat(
 				view,
+				task,
 				"system",
 				`Failed to generate view structure${scaffoldError ? `: ${scaffoldError}` : ""}\n\nPlease try again or provide a sample markdown structure manually.`,
 				true
@@ -490,15 +496,17 @@ export async function handleCreateView(
 
 			addMessageToChat(
 				view,
+				task,
 				"system",
 				`Created sample structure with view name "${viewName}". Now generating the view...`
 			);
 
 			didScaffold = true;
 		} catch (error) {
-			setLoadingState(view, false);
+			setLoadingState(view, task, false);
 			addMessageToChat(
 				view,
+				task,
 				"system",
 				`Failed to write scaffold to file: ${error instanceof Error ? error.message : "Unknown error"}`,
 				true
@@ -511,6 +519,7 @@ export async function handleCreateView(
 	if (!viewName) {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Could not determine view name. Please add `hydrate-plugin: your-view-name` to the frontmatter.",
 			true
@@ -522,6 +531,7 @@ export async function handleCreateView(
 	if (viewName === "issue-board") {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Cannot overwrite the built-in 'issue-board' view. Please choose a different name.",
 			true
@@ -531,10 +541,11 @@ export async function handleCreateView(
 
 	// Show user message and loading state (skip if already done during scaffolding)
 	if (!didScaffold) {
-		addMessageToChat(view, "user", message);
-		setLoadingState(view, true);
+		addMessageToChat(view, task, "user", message);
+		setLoadingState(view, task, true);
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			`Creating view "${viewName}"...`
 		);
@@ -593,6 +604,7 @@ Return ONLY the JSX code, starting with "import React from 'react';".`;
 		if (saved) {
 			addMessageToChat(
 				view,
+				task,
 				"agent",
 				`View "${viewName}" created successfully!\n\nThe file is now being rendered with your custom view. If you want to make changes, just describe what you'd like to modify.`
 			);
@@ -606,12 +618,13 @@ Return ONLY the JSX code, starting with "import React from 'react';".`;
 		devLog.error("Failed to create view:", error);
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			`Failed to create view: ${error instanceof Error ? error.message : "Unknown error"}`,
 			true
 		);
 	} finally {
-		setLoadingState(view, false);
+		setLoadingState(view, task, false);
 	}
 
 	return true; // Command was handled
@@ -622,6 +635,7 @@ Return ONLY the JSX code, starting with "import React from 'react';".`;
  */
 export async function handleEditViewCommand(
 	view: HydrateView,
+	task: ChatTask,
 	message: string
 ): Promise<boolean> {
 	const description = extractEditViewDescription(message);
@@ -629,6 +643,7 @@ export async function handleEditViewCommand(
 	if (!description) {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Please describe what changes you want to make.\n\nExample: /edit-view make the cards larger and add a delete button",
 			true
@@ -637,10 +652,11 @@ export async function handleEditViewCommand(
 	}
 
 	// Get the currently attached file
-	const attachedFile = view.attachedFiles[0];
+	const attachedFile = task.attachedFiles[0];
 	if (!attachedFile) {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Please attach a markdown file that uses the view you want to edit.\n\nThe file should have `hydrate-plugin: your-view-name` in the frontmatter.",
 			true
@@ -651,7 +667,7 @@ export async function handleEditViewCommand(
 	// Read the file content to get the view name
 	const file = view.plugin.app.vault.getAbstractFileByPath(attachedFile);
 	if (!(file instanceof TFile)) {
-		addMessageToChat(view, "system", "Could not read the attached file.", true);
+		addMessageToChat(view, task, "system", "Could not read the attached file.", true);
 		return true;
 	}
 
@@ -661,6 +677,7 @@ export async function handleEditViewCommand(
 	if (!viewName) {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"The attached file needs `hydrate-plugin: your-view-name` in the frontmatter to identify which view to edit.",
 			true
@@ -672,6 +689,7 @@ export async function handleEditViewCommand(
 	if (viewName === "issue-board") {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			"Cannot edit the built-in 'issue-board' view.",
 			true
@@ -680,10 +698,10 @@ export async function handleEditViewCommand(
 	}
 
 	// Show user message
-	addMessageToChat(view, "user", message);
+	addMessageToChat(view, task, "user", message);
 
 	// Delegate to the existing edit handler
-	return handleViewEdit(view, description, viewName);
+	return handleViewEdit(view, task, description, viewName);
 }
 
 /**
@@ -691,12 +709,13 @@ export async function handleEditViewCommand(
  */
 async function handleViewEdit(
 	view: HydrateView,
+	task: ChatTask,
 	message: string,
 	viewName: string
 ): Promise<boolean> {
 	const viewLoader = view.plugin.viewLoader;
 	if (!viewLoader) {
-		addMessageToChat(view, "system", "View loader not available.", true);
+		addMessageToChat(view, task, "system", "View loader not available.", true);
 		return false;
 	}
 
@@ -709,6 +728,7 @@ async function handleViewEdit(
 	} catch {
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			`View "${viewName}" not found. Use /create-view to create it first.`,
 			true
@@ -717,7 +737,7 @@ async function handleViewEdit(
 	}
 
 	// Get the current file content for context
-	const attachedFile = view.attachedFiles[0];
+	const attachedFile = task.attachedFiles[0];
 	let fileContent = "";
 	if (attachedFile) {
 		const file = view.plugin.app.vault.getAbstractFileByPath(attachedFile);
@@ -726,7 +746,7 @@ async function handleViewEdit(
 		}
 	}
 
-	setLoadingState(view, true);
+	setLoadingState(view, task, true);
 
 	try {
 		const userPrompt = `Modify this existing React view component based on the user's feedback:
@@ -771,6 +791,7 @@ Update the component according to the user's feedback. Return ONLY the complete 
 		if (saved) {
 			addMessageToChat(
 				view,
+				task,
 				"agent",
 				`View "${viewName}" updated! The changes should be visible now.`
 			);
@@ -786,12 +807,13 @@ Update the component according to the user's feedback. Return ONLY the complete 
 		devLog.error("Failed to update view:", error);
 		addMessageToChat(
 			view,
+			task,
 			"system",
 			`Failed to update view: ${error instanceof Error ? error.message : "Unknown error"}`,
 			true
 		);
 	} finally {
-		setLoadingState(view, false);
+		setLoadingState(view, task, false);
 	}
 
 	return true;

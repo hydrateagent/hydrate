@@ -6,6 +6,8 @@ import {
 	ViewStateResult,
 	normalizePath,
 	MarkdownRenderer,
+	FileView,
+	setIcon,
 } from "obsidian";
 import { createDebounce } from "../../utils/throttle";
 import HydratePlugin from "../../main"; // Corrected path to be relative to current dir
@@ -16,7 +18,7 @@ import {
 	getInlineReviewController,
 	InlineReviewController,
 } from "../InlineReview"; // New inline review system
-import { RegistryEntry, Patch, ChatHistory, ChatTurn, ImageAttachment, isStoredImage } from "../../types"; // Corrected path
+import { RegistryEntry, ChatHistory, ImageAttachment, isStoredImage } from "../../types"; // Corrected path
 import { executeSingleTool } from "./toolDispatch";
 import {
 	partitionToolCalls,
@@ -30,6 +32,7 @@ import {
 	addMessageToChat,
 	createStreamingAgentMessage,
 	renderFilePills, // Alias dom utils
+	renderImagePreviews,
 	setLoadingState, // Alias dom utils
 } from "./domUtils"; // Corrected path
 import {
@@ -52,6 +55,12 @@ import { AgentSession, type SessionDeps } from "../../agent/session";
 import { isAbortError } from "../../agent/llm/errors";
 import { customImageRefusal, limitOverridesFor, modelDefaultsFor, modelOptions, selectedModelLabel } from "../../models";
 import { ModelSuggestModal } from "./ModelSuggestModal";
+import { ChatTask, type TaskState } from "./chatTask";
+import { TaskRegistry } from "./taskRegistry";
+import { TaskBar } from "./taskBar";
+import { ReviewGate, acquireWhileShown } from "./reviewGate";
+import { proposeEdit } from "./editProposal";
+import { ReactViewHost } from "../../ReactViewHost";
 
 export const HYDRATE_VIEW_TYPE = "hydrate-view";
 
@@ -64,15 +73,11 @@ interface HydrateViewState {
 export class HydrateView extends ItemView {
 	plugin: HydratePlugin;
 	textInput: HTMLTextAreaElement;
-	chatContainer: HTMLDivElement;
 	filePillsContainer: HTMLDivElement;
-	public attachedFiles: string[] = [];
 	public attachedImages: ImageAttachment[] = [];
-	isLoading: boolean = false;
-	conversationId: string | null = null;
+	sendButton: HTMLButtonElement;
 	stopButton: HTMLButtonElement;
 	initialFilePathFromState: string | null = null;
-	wasInitiallyAttached: boolean = false;
 	loadingIndicator: HTMLDivElement;
 	contextMeterEl: HTMLElement;
 	modelButtonEl: HTMLButtonElement;
@@ -105,29 +110,35 @@ export class HydrateView extends ItemView {
 	capturedSelections: string[] = []; // <<< CHANGED to array
 	// --- End Captured Selection State ---
 
-	// --- State for Tracking Sent File Content ---
-	sentFileContentRegistry: Set<string> = new Set(); // Stores "conversationId:filePath"
-	// --- End State for Tracking Sent File Content ---
-
-	// --- State for Tracking Applied Rules ---
-	appliedRuleIds: Set<string> = new Set(); // Stores rule IDs applied in this conversation
-	// --- End State for Tracking Applied Rules ---
-
-	// --- Current API Request Controller ---
-	abortController: AbortController | null = null; // For cancelling requests
-	// --- End Current API Request Controller ---
-
-	// --- Agent Session ---
-	// One session per view. A conversation id is never opened while a send on
-	// it is in flight: runAgent waits for the previous run to settle first.
-	private session: AgentSession | null = null;
-	// Settles (never rejects) when the latest runAgent call has finished.
-	private currentRun: Promise<void> | null = null;
-	// --- End Agent Session ---
+	// --- Chat tasks ---
+	// Every per-chat field (turns, conversation, session, run, attached
+	// files, sent-file and rule registries, loading text, context meter)
+	// lives on a ChatTask. Code run from a user action reads `shownTask`;
+	// a run closes over the task it started on.
+	readonly tasks = new TaskRegistry();
+	// Parent of every task's chat element, and the element they sit before.
+	private chatHost: Element | null = null;
+	private chatAnchor: HTMLElement | null = null;
+	// The visible chat element and its task; every other one is hidden.
+	private visibleTaskId: string | null = null;
+	private visibleChatEl: HTMLElement | null = null;
+	// The task whose edit is in the inline review (one review at a time).
+	private reviewOwner: ChatTask | null = null;
+	// The owner's review is active (cancel() settles it).
+	private reviewOpened = false;
+	// A cancel asked while the owner's review was still opening.
+	private reviewCancelPending = false;
+	// One inline review at a time; a task the user is not looking at waits
+	// until goToTask admits it.
+	private readonly gate = new ReviewGate((id) => this.isReviewShown(id));
+	// Tasks being closed by the switcher's ✕ (guards re-entry).
+	private readonly closing = new Set<string>();
+	private reviewCancel: Promise<void> | null = null;
+	private taskBar: TaskBar | null = null;
+	private unsubscribeTasks: (() => void) | null = null;
+	// --- End Chat tasks ---
 
 	// --- Chat History State ---
-	currentChatTurns: ChatTurn[] = []; // Track current conversation turns
-	currentChatId: string | null = null; // ID of current saved chat if loaded from history
 	isRestoringFromHistory: boolean = false; // Flag to prevent duplicate tracking during restoration
 
 	// Chat Context Suggestions Properties
@@ -145,6 +156,294 @@ export class HydrateView extends ItemView {
 			this.app,
 			plugin,
 		);
+	}
+
+	/** The task the pane shows. There is always one. */
+	get shownTask(): ChatTask {
+		const shown =
+			this.tasks.shownId === null
+				? undefined
+				: this.tasks.get(this.tasks.shownId);
+		if (shown) return shown;
+		const task = this.createTask();
+		this.tasks.show(task.id);
+		return task;
+	}
+
+	/**
+	 * A task may open its review: it is the shown task. Whether the pane
+	 * itself is visible does not matter, so a single task reviews as before
+	 * when the pane sits behind another sidebar tab or goToTask hides it.
+	 */
+	private isReviewShown(taskId: string): boolean {
+		return taskId === this.tasks.shownId;
+	}
+
+	/**
+	 * Makes a task with its own chat element (same classes as the pane's
+	 * single chat container) and adds it to the registry without showing it.
+	 * Its chat element stays hidden until the task is shown.
+	 */
+	createTask(): ChatTask {
+		const chatEl = createDiv({ cls: "hydrate-chat-container" });
+		chatEl.hide();
+		if (this.chatHost) this.chatHost.insertBefore(chatEl, this.chatAnchor);
+		const task = new ChatTask(chatEl);
+		this.tasks.add(task);
+		return task;
+	}
+
+	/**
+	 * Re-renders the pane's shared controls (Send, Stop, input, loading
+	 * line, context meter) from the shown task.
+	 */
+	renderShownTaskControls(): void {
+		const task = this.shownTask;
+		const loading = task.loadingMessage !== null;
+
+		if (this.sendButton) {
+			this.sendButton.disabled = loading;
+			this.sendButton.textContent = loading ? "Sending..." : "Send";
+		}
+
+		if (this.textInput) {
+			this.textInput.disabled = loading;
+		}
+
+		if (this.stopButton) {
+			if (loading) {
+				this.stopButton.removeClass("hydrate-stop-button-default");
+				this.stopButton.removeClass("hydrate-stop-button-hidden");
+				this.stopButton.addClass("hydrate-stop-button-visible");
+			} else {
+				this.stopButton.removeClass("hydrate-stop-button-visible");
+				this.stopButton.addClass("hydrate-stop-button-hidden");
+			}
+			this.stopButton.disabled = !loading;
+		}
+
+		const indicator = this.loadingIndicator;
+		if (indicator) {
+			// The loading line sits at the top of the shown task's chat.
+			if (indicator.parentElement !== task.chatEl) {
+				task.chatEl.prepend(indicator);
+			}
+			if (task.loadingMessage !== null) {
+				indicator.empty();
+				indicator.addClass("hydrate-loading-indicator");
+				indicator.removeClass("hydrate-loading-indicator-hidden");
+				indicator.createSpan({ text: task.loadingMessage });
+				indicator.createSpan({
+					cls: "hydrate-loading-dots",
+					text: "...",
+				});
+				const chatEl = task.chatEl;
+				window.requestAnimationFrame(() => {
+					chatEl.scrollTop = chatEl.scrollHeight;
+				});
+			} else {
+				indicator.addClass("hydrate-loading-indicator-hidden");
+				indicator.removeClass("hydrate-loading-indicator");
+				indicator.empty();
+			}
+		}
+
+		if (this.contextMeterEl) {
+			const meter = task.contextMeter;
+			if (meter) {
+				this.contextMeterEl.setText(meter.text);
+				this.contextMeterEl.toggleClass(
+					"hydrate-context-meter--warning",
+					meter.warning,
+				);
+				this.contextMeterEl.show();
+			} else {
+				this.contextMeterEl.hide();
+				this.contextMeterEl.removeClass("hydrate-context-meter--warning");
+			}
+		}
+	}
+
+	/** Records `task`'s context meter; the pane's meter follows when it is shown. */
+	private setContextMeter(
+		task: ChatTask,
+		meter: { text: string; warning: boolean },
+	): void {
+		task.contextMeter = meter;
+		if (this.shownTask !== task || !this.contextMeterEl) return;
+		this.contextMeterEl.setText(meter.text);
+		this.contextMeterEl.toggleClass(
+			"hydrate-context-meter--warning",
+			meter.warning,
+		);
+		this.contextMeterEl.show();
+	}
+
+	/**
+	 * Follows the registry's shown task: hides the chat element that was
+	 * visible, shows the shown task's, and re-renders the pane's shared
+	 * controls from it. Touches two chat elements, however many tasks there
+	 * are. Always re-renders the task bar. Runs on every registry change.
+	 */
+	private syncShownTask(): void {
+		const id = this.tasks.shownId;
+		const shown = id === null ? undefined : this.tasks.get(id);
+		if (shown && id !== this.visibleTaskId) {
+			// The previous task may already be removed; hide its element anyway.
+			this.visibleChatEl?.hide();
+			shown.chatEl.show();
+			this.visibleTaskId = shown.id;
+			this.visibleChatEl = shown.chatEl;
+			// Suggestions were for the task that was shown.
+			this.suggestedNotes = [];
+			this.renderSuggestionPills();
+			this.renderShownTaskControls();
+			renderFilePills(this);
+		}
+		this.renderTaskBar();
+	}
+
+	/** Renders the task bar from the shown task and the registry. */
+	renderTaskBar(): void {
+		const id = this.tasks.shownId;
+		const shown = id === null ? undefined : this.tasks.get(id);
+		if (!this.taskBar || !shown) return;
+		this.taskBar.render(shown, this.tasks.list());
+	}
+
+	/**
+	 * Shows `task` in the pane, then makes its note (its first attached
+	 * file) the active note: the open tab showing that file (markdown or a
+	 * Hydrate React view), else a new tab. A task without an attached file
+	 * is only shown.
+	 */
+	async goToTask(task: ChatTask): Promise<void> {
+		if (!this.tasks.get(task.id)) return;
+		this.tasks.show(task.id);
+		this.syncShownTask();
+
+		const path = task.attachedFiles[0];
+		const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
+		if (file instanceof TFile) {
+			const leaves: WorkspaceLeaf[] = [];
+			this.app.workspace.iterateAllLeaves((l) => {
+				const view = l.view;
+				if (
+					(view instanceof FileView && view.file?.path === file.path) ||
+					(view instanceof ReactViewHost && view.currentFilePath === file.path)
+				) {
+					leaves.push(l);
+				}
+			});
+			const leaf = leaves[0];
+			if (leaf) {
+				await this.app.workspace.revealLeaf(leaf);
+				// Only the shown task may move the workspace.
+				if (this.tasks.shownId !== task.id) return;
+				this.app.workspace.setActiveLeaf(leaf, { focus: true });
+			} else {
+				await this.app.workspace.getLeaf("tab").openFile(file);
+			}
+		}
+
+		if (this.tasks.shownId !== task.id) return;
+		// The task's note is active: its waiting review may start.
+		this.gate.admit(task.id);
+	}
+
+	/**
+	 * A new idle task with the active note attached (as on pane open). It is
+	 * not shown.
+	 */
+	private createTaskWithActiveNote(): ChatTask {
+		const task = this.createTask();
+		const activeFile = this.app.workspace.getActiveFile();
+		if (activeFile) {
+			task.attachedFiles = [activeFile.path];
+			task.wasInitiallyAttached = true;
+		}
+		return task;
+	}
+
+	/**
+	 * Switcher ✕ on a live task: stops its run (cancelling its review), waits
+	 * for the run to settle, saves it to chat history and removes it with its
+	 * chat element. Closing the last task leaves a fresh idle one shown.
+	 */
+	async closeTask(task: ChatTask): Promise<void> {
+		if (!this.tasks.get(task.id) || this.closing.has(task.id)) return;
+		this.closing.add(task.id);
+		try {
+			task.abortController?.abort();
+			await this.cancelReviewOf(task);
+			const run = task.currentRun;
+			if (run) await run;
+			try {
+				await this.saveTask(task);
+			} catch (error) {
+				devLog.error("Failed to save chat history:", error);
+			}
+			if (!this.tasks.get(task.id)) return;
+			// Removing the shown task shows another (registry change), which
+			// moves the loading line out of this chat element first.
+			this.tasks.remove(task.id);
+			task.chatEl.remove();
+			task.session = null;
+			// Checked after removal, so two closes at once still leave one.
+			if (this.tasks.list().length === 0) {
+				const fresh = this.createTaskWithActiveNote();
+				this.tasks.show(fresh.id);
+			}
+		} finally {
+			this.closing.delete(task.id);
+		}
+	}
+
+	/**
+	 * Cancels the inline review when `task` owns it. Call after aborting the
+	 * task's run: the aborted run ignores the cancelled outcome, so nothing
+	 * is applied. A review still opening is cancelled as soon as it is active.
+	 */
+	async cancelReviewOf(task: ChatTask): Promise<void> {
+		if (this.reviewOwner !== task) return;
+		if (!this.reviewOpened) {
+			this.reviewCancelPending = true;
+			return;
+		}
+		// The run's own abort handler and Stop/✕ may both ask; cancel once.
+		if (!this.reviewCancel) {
+			if (!this.inlineReviewController.isActive()) return;
+			this.reviewCancel = this.inlineReviewController
+				.cancel()
+				.catch((error: unknown) => {
+					devLog.error("Failed to cancel inline review", error);
+				})
+				.finally(() => {
+					this.reviewCancel = null;
+				});
+		}
+		await this.reviewCancel;
+	}
+
+	/**
+	 * Deletes a saved chat. A live task holding its id forgets it, so the
+	 * task's next save writes a new chat instead of bringing this one back.
+	 */
+	async deleteSavedChat(chatId: string): Promise<void> {
+		for (const task of this.tasks.list()) {
+			if (task.chatId === chatId) task.chatId = null;
+		}
+		await this.plugin.deleteChatHistory(chatId);
+	}
+
+	/**
+	 * Puts `task` back to idle after Clear, New chat or a history load, once
+	 * its aborted run has settled. A run started since then keeps its state.
+	 */
+	markIdle(task: ChatTask): void {
+		if (!this.tasks.get(task.id)) return;
+		if (task.abortController !== null || task.state === "idle") return;
+		this.tasks.setState(task.id, "idle");
 	}
 
 	getViewType(): string {
@@ -175,9 +474,10 @@ export class HydrateView extends ItemView {
 
 		await super.setState(state, result);
 
-		if (fileToAttachPath && this.attachedFiles.length === 0) {
+		const attachedCount = this.shownTask.attachedFiles.length;
+		if (fileToAttachPath && attachedCount === 0) {
 			this.attachInitialFile(fileToAttachPath);
-		} else if (fileToAttachPath && this.attachedFiles.length > 0) {
+		} else if (fileToAttachPath && attachedCount > 0) {
 			devLog.warn(
 				"Hydrate [setState]: Files already attached, skipping auto-attach from state.",
 			);
@@ -185,13 +485,14 @@ export class HydrateView extends ItemView {
 	}
 
 	public attachInitialFile(filePath: string) {
-		if (filePath && !this.attachedFiles.includes(filePath)) {
+		const task = this.shownTask;
+		if (filePath && !task.attachedFiles.includes(filePath)) {
 			const fileExists =
 				this.app.vault.getAbstractFileByPath(filePath) instanceof TFile;
 			if (fileExists) {
-				this.attachedFiles = [filePath];
+				task.attachedFiles = [filePath];
 				this.initialFilePathFromState = filePath;
-				this.wasInitiallyAttached = true;
+				task.wasInitiallyAttached = true;
 				if (this.filePillsContainer) {
 					// Call the aliased dom util function
 					renderFilePills(this); // Pass the view instance
@@ -201,7 +502,7 @@ export class HydrateView extends ItemView {
 					`Hydrate [attachInitialFile]: File path '${filePath}' does not exist or is not a TFile. Not attaching.`,
 				);
 			}
-		} else if (filePath && this.attachedFiles.includes(filePath)) {
+		} else if (filePath && task.attachedFiles.includes(filePath)) {
 			devLog.warn(
 				`Hydrate [attachInitialFile]: File ${filePath} already attached.`,
 			);
@@ -216,22 +517,32 @@ export class HydrateView extends ItemView {
 
 	/** Vault deletion: a pill must never point at a file that no longer exists. */
 	public handleFileDeleted(path: string): void {
-		if (!this.attachedFiles.includes(path)) return;
-		this.attachedFiles = this.attachedFiles.filter((p) => p !== path);
+		let changed = false;
+		for (const task of this.tasks.list()) {
+			if (!task.attachedFiles.includes(path)) continue;
+			changed = true;
+			task.attachedFiles = task.attachedFiles.filter((p) => p !== path);
+			if (task.attachedFiles.length === 0) {
+				task.wasInitiallyAttached = false;
+			}
+		}
+		if (!changed) return;
 		if (this.initialFilePathFromState === path) {
 			this.initialFilePathFromState = null;
-		}
-		if (this.attachedFiles.length === 0) {
-			this.wasInitiallyAttached = false;
 		}
 		renderFilePills(this);
 	}
 
 	/** Vault rename: keep pills pointing at the file's new path. */
 	public handleFileRenamed(oldPath: string, newPath: string): void {
-		const index = this.attachedFiles.indexOf(oldPath);
-		if (index === -1) return;
-		this.attachedFiles[index] = newPath;
+		let changed = false;
+		for (const task of this.tasks.list()) {
+			const index = task.attachedFiles.indexOf(oldPath);
+			if (index === -1) continue;
+			changed = true;
+			task.attachedFiles[index] = newPath;
+		}
+		if (!changed) return;
 		if (this.initialFilePathFromState === oldPath) {
 			this.initialFilePathFromState = newPath;
 		}
@@ -263,13 +574,14 @@ export class HydrateView extends ItemView {
 		// Auto-attach the new active file if:
 		// 1. There are no files currently attached, OR
 		// 2. There's only one file attached and it was initially attached (not manually added)
+		const task = this.shownTask;
 		const shouldAutoAttach =
-			this.attachedFiles.length === 0 ||
-			(this.attachedFiles.length === 1 && this.wasInitiallyAttached);
+			task.attachedFiles.length === 0 ||
+			(task.attachedFiles.length === 1 && task.wasInitiallyAttached);
 
-		if (shouldAutoAttach && !this.attachedFiles.includes(newFilePath)) {
-			this.attachedFiles = [newFilePath];
-			this.wasInitiallyAttached = true;
+		if (shouldAutoAttach && !task.attachedFiles.includes(newFilePath)) {
+			task.attachedFiles = [newFilePath];
+			task.wasInitiallyAttached = true;
 
 			if (this.filePillsContainer) {
 				// Call the aliased dom util function
@@ -302,15 +614,25 @@ export class HydrateView extends ItemView {
 			cls: "hydrate-suggestion-pills",
 		});
 
-		// Create chat container
-		this.chatContainer = container.createDiv({
-			cls: "hydrate-chat-container",
+		// Task bar: one line above the chat (hidden while there is one task)
+		this.taskBar = new TaskBar(container.createDiv(), {
+			onName: () => void this.goToTask(this.shownTask),
+			onRight: () => this.openSwitcher(),
 		});
 
-		// Create input section
+		// Create input section. Each task's chat element (class
+		// hydrate-chat-container) sits before it, where the single chat
+		// container used to be.
 		const inputSection = container.createDiv({
 			cls: "hydrate-input-section",
 		});
+		this.chatHost = container;
+		this.chatAnchor = inputSection;
+		for (const task of this.tasks.list()) {
+			task.chatEl.hide(); // syncShownTask shows the shown one
+			container.insertBefore(task.chatEl, inputSection);
+		}
+		const firstTask = this.shownTask;
 
 		// Create file pills container
 		this.filePillsContainer = inputSection.createDiv({
@@ -322,26 +644,18 @@ export class HydrateView extends ItemView {
 			cls: "hydrate-chat-history-controls",
 		});
 
-		// Create new chat button (plus icon)
-		const newChatButton = chatHistoryContainer.createEl("button", {
-			cls: "hydrate-button hydrate-icon-button",
-			attr: { title: "New chat" },
-		});
-		newChatButton.createSpan({ text: "+" });
-
-		// Create chat history button (history icon)
-		const chatHistoryButton = chatHistoryContainer.createEl("button", {
-			cls: "hydrate-button hydrate-icon-button",
-			attr: { title: "Chat history" },
-		});
-		chatHistoryButton.createSpan({ text: "↺" });
-
-		// Create export chat button (download icon)
-		const exportChatButton = chatHistoryContainer.createEl("button", {
-			cls: "hydrate-button hydrate-icon-button",
-			attr: { title: "Export chat as note" },
-		});
-		exportChatButton.createSpan({ text: "↓" });
+		// New task, task switcher and export buttons (Lucide icons)
+		const iconButton = (icon: string, label: string): HTMLButtonElement => {
+			const button = chatHistoryContainer.createEl("button", {
+				cls: "hydrate-button hydrate-icon-button",
+				attr: { title: label, "aria-label": label },
+			});
+			setIcon(button, icon);
+			return button;
+		};
+		const newChatButton = iconButton("square-pen", "New task");
+		const chatHistoryButton = iconButton("list", "Tasks and chats");
+		const exportChatButton = iconButton("file-output", "Export chat as note");
 
 		// Status row: the model button and the context meter
 		const statusRow = inputSection.createDiv({
@@ -388,6 +702,7 @@ export class HydrateView extends ItemView {
 			cls: "hydrate-button hydrate-overlay-button",
 			text: "Send",
 		});
+		this.sendButton = sendButton;
 
 		// Create stop button (initially hidden)
 		this.stopButton = buttonContainer.createEl("button", {
@@ -402,11 +717,12 @@ export class HydrateView extends ItemView {
 			text: "Clear",
 		});
 
-		// Create loading indicator
-		this.loadingIndicator = this.chatContainer.createDiv({
+		// Create loading indicator (moves to the shown task's chat)
+		this.loadingIndicator = createDiv({
 			cls: "hydrate-loading",
 			text: "Processing...",
 		});
+		firstTask.chatEl.prepend(this.loadingIndicator);
 		this.loadingIndicator.addClass("hydrate-loading-indicator-default");
 
 		// Bind event handlers using imported functions
@@ -423,12 +739,8 @@ export class HydrateView extends ItemView {
 		sendButton.addEventListener("click", () => void handleSend(this));
 		clearButton.addEventListener("click", () => void handleClear(this));
 		this.stopButton.addEventListener("click", () => void handleStop(this));
-		newChatButton.addEventListener("click", () => {
-			void this.handleNewChat();
-		});
-		chatHistoryButton.addEventListener("click", () =>
-			this.handleChatHistory(),
-		);
+		newChatButton.addEventListener("click", () => this.handleNewChat());
+		chatHistoryButton.addEventListener("click", () => this.openSwitcher());
 		exportChatButton.addEventListener("click", () => {
 			void this.handleExportChat();
 		});
@@ -471,6 +783,16 @@ export class HydrateView extends ItemView {
 		if (activeFile) {
 			this.handleActiveFileChange(activeFile.path);
 		}
+
+		// Show the shown task's chat; follow the registry from now on.
+		this.visibleTaskId = null;
+		this.unsubscribeTasks?.();
+		this.unsubscribeTasks = this.tasks.onChange(() => {
+			this.syncShownTask();
+			this.plugin.setNeedsYouCount(this.tasks.needingYou().length);
+		});
+		this.syncShownTask();
+		this.plugin.setNeedsYouCount(this.tasks.needingYou().length);
 	}
 
 	// --- Agent Session ---
@@ -497,47 +819,50 @@ export class HydrateView extends ItemView {
 	}
 
 	/**
-	 * Runs one user message through the agent session: model steps and tool
-	 * batches until the model stops calling tools. Errors are reported in the
-	 * chat; Stop (AbortError) is reported by handleStop.
+	 * Runs one user message through `task`'s agent session: model steps and
+	 * tool batches until the model stops calling tools. Everything the run
+	 * touches is `task`'s: bubbles go into its chat, turns into its turns,
+	 * loading text and context meter onto it. Errors are reported in the
+	 * task's chat; Stop (AbortError) is reported by handleStop. The task goes
+	 * `working`, then `done`, `stopped` or `error`, and is saved to chat
+	 * history when it has turns.
 	 */
-	async runAgent(input: {
-		text: string;
-		images?: { data: string; mimeType: string }[];
-		vaultInstructions?: string;
-		memoryIndex?: string;
-	}): Promise<void> {
-		this.abortController?.abort();
+	async runAgent(
+		task: ChatTask,
+		input: {
+			text: string;
+			images?: { data: string; mimeType: string }[];
+			vaultInstructions?: string;
+			memoryIndex?: string;
+		},
+	): Promise<void> {
+		task.abortController?.abort();
 		const controller = new AbortController();
-		this.abortController = controller;
-		setLoadingState(this, true, "Agent is thinking");
+		task.abortController = controller;
+		this.tasks.setState(task.id, "working");
+		setLoadingState(this, task, true, "Agent is thinking");
 
-		const legacyTurns = legacyTurnsBefore(this.currentChatTurns);
-		const previous = this.currentRun;
+		const legacyTurns = legacyTurnsBefore(task.turns);
+		const previous = task.currentRun;
 		let settle!: () => void;
-		this.currentRun = new Promise<void>((resolve) => {
+		task.currentRun = new Promise<void>((resolve) => {
 			settle = resolve;
 		});
 
 		const { hooks, discard } = buildSessionHooks(
 			{
-				createBubble: () => createStreamingAgentMessage(this),
+				createBubble: () => createStreamingAgentMessage(this, task),
 				renderAgentMessage: (text, thinking) =>
-					this.renderAgentMessage(text, thinking),
+					this.renderAgentMessage(task, text, thinking),
 				addAgentMessage: (text) => {
-					addMessageToChat(this, "agent", text);
+					addMessageToChat(this, task, "agent", text);
 					return Promise.resolve();
 				},
-				setLoading: (message) => setLoadingState(this, true, message),
-				runTools: (calls, signal) => this.processToolCalls(calls, signal),
-				updateContextMeter: ({ text, warning }) => {
-					this.contextMeterEl.setText(text);
-					this.contextMeterEl.toggleClass(
-						"hydrate-context-meter--warning",
-						warning,
-					);
-					this.contextMeterEl.show();
-				},
+				setLoading: (message) =>
+					setLoadingState(this, task, true, message),
+				runTools: (calls, signal) =>
+					this.processToolCalls(task, calls, signal),
+				updateContextMeter: (meter) => this.setContextMeter(task, meter),
 			},
 			{
 				streaming: this.plugin.settings.enableStreaming,
@@ -545,24 +870,28 @@ export class HydrateView extends ItemView {
 			},
 		);
 
+		let outcome: TaskState = "done";
 		try {
 			// The previous run was aborted above; it persists before settling.
 			if (previous) await previous;
 			// Stopped or superseded while queued: nothing to send.
-			if (controller.signal.aborted) return;
+			if (controller.signal.aborted) {
+				outcome = "stopped";
+				return;
+			}
 
-			if (!this.session) {
+			if (!task.session) {
 				const session = await AgentSession.open(
 					this.sessionDeps(),
-					this.conversationId,
+					task.conversationId,
 					{
 						vaultInstructions: input.vaultInstructions,
 						memoryIndex: input.memoryIndex,
 						legacyTurns,
 					},
 				);
-				this.session = session;
-				this.conversationId = session.id;
+				task.session = session;
+				task.conversationId = session.id;
 				if (session.wasCorrupt) {
 					new Notice(
 						"Hydrate could not read the saved conversation and started a new one.",
@@ -570,46 +899,62 @@ export class HydrateView extends ItemView {
 				}
 			}
 
-			await this.session.send(
+			await task.session.send(
 				{ text: input.text, images: input.images },
 				hooks,
 				controller.signal,
 			);
+			if (controller.signal.aborted) outcome = "stopped";
 		} catch (error: unknown) {
 			discard();
-			if (!isAbortError(error)) {
+			if (isAbortError(error)) {
+				outcome = "stopped";
+			} else {
+				outcome = "error";
 				devLog.error("Agent run failed:", error);
 				const errorMessage =
 					error instanceof Error ? error.message : "Unknown error";
 				new Notice(`Hydrate error: ${errorMessage}`);
-				addMessageToChat(this, "agent", describeBackendError(error));
+				addMessageToChat(this, task, "agent", describeBackendError(error));
 			}
 		} finally {
-			// A newer runAgent call owns the controller and loading state.
-			if (
-				this.abortController === controller ||
-				this.abortController === null
-			) {
-				this.abortController = null;
-				setLoadingState(this, false);
+			// A newer runAgent call on this task owns the controller, the
+			// loading state, the task state and the save.
+			const owned =
+				task.abortController === controller ||
+				task.abortController === null;
+			if (owned) {
+				task.abortController = null;
+				setLoadingState(this, task, false);
+				if (this.tasks.get(task.id)) {
+					this.tasks.setState(task.id, outcome);
+				}
 			}
 			settle();
+			if (owned && task.turns.length > 0) {
+				try {
+					await this.saveTask(task);
+				} catch (error) {
+					devLog.error("Failed to save chat history:", error);
+				}
+			}
 		}
 	}
 
 	/**
-	 * Aborts the current run, waits for it to settle (the session persists on
+	 * Aborts `task`'s run, waits for it to settle (the session persists on
 	 * abort), then drops the session so the next message opens a new one.
 	 */
-	async resetSession(): Promise<void> {
-		this.abortController?.abort();
-		const run = this.currentRun;
+	async resetSession(task: ChatTask): Promise<void> {
+		task.abortController?.abort();
+		const run = task.currentRun;
 		if (run) await run;
-		this.session = null;
+		task.session = null;
 	}
 
 	/** Renders a finished agent reply, with a collapsed thinking section when present. */
 	private async renderAgentMessage(
+		task: ChatTask,
 		text: string,
 		thinking: string,
 	): Promise<void> {
@@ -640,9 +985,9 @@ export class HydrateView extends ItemView {
 			);
 			container.appendChild(textDiv);
 
-			addMessageToChat(this, "agent", container, false, text);
+			addMessageToChat(this, task, "agent", container, false, text);
 		} else {
-			addMessageToChat(this, "agent", text);
+			addMessageToChat(this, task, "agent", text);
 		}
 	}
 
@@ -651,6 +996,7 @@ export class HydrateView extends ItemView {
 	 * pending edit review is cancelled; only finished results are returned.
 	 */
 	private async processToolCalls(
+		task: ChatTask,
 		toolCalls: BackendToolCall[],
 		signal: AbortSignal,
 	): Promise<ToolResult[]> {
@@ -661,6 +1007,7 @@ export class HydrateView extends ItemView {
 				: toolCall.tool;
 			addMessageToChat(
 				this,
+				task,
 				"system",
 				`Calling tool: ${toolDisplayName}`,
 			);
@@ -677,8 +1024,9 @@ export class HydrateView extends ItemView {
 			try {
 				// Nothing is in flight while the user reviews - say so instead
 				// of leaving the indicator on a stale "Sending"-era message.
-				setLoadingState(this, true, "Waiting for your review");
+				setLoadingState(this, task, true, "Waiting for your review");
 				editResults = await this.reviewAndExecuteEdits(
+					task,
 					editToolCalls,
 					signal,
 				);
@@ -721,18 +1069,17 @@ export class HydrateView extends ItemView {
 	}
 
 	private reviewAndExecuteEdits(
+		task: ChatTask,
 		pendingEdits: BackendToolCall[],
 		signal: AbortSignal,
 	): Promise<ToolResult[]> {
 		return runEditToolCalls(pendingEdits, {
-			review: (toolCall) => this.displayDiffModalForReview(toolCall),
+			review: (toolCall) =>
+				this.displayDiffModalForReview(task, toolCall, signal),
 			apply: (toolCall, reviewResult) =>
 				this.applyReviewedEdit(toolCall, reviewResult),
 			cancelReview: () => {
-				if (!this.inlineReviewController.isActive()) return;
-				this.inlineReviewController.cancel().catch((error: unknown) => {
-					devLog.error("Failed to cancel inline review on stop", error);
-				});
+				void this.cancelReviewOf(task);
 			},
 			signal,
 		});
@@ -808,174 +1155,165 @@ export class HydrateView extends ItemView {
 		}
 	}
 
-	private displayDiffModalForReview(
+	/**
+	 * Reviews `task`'s edit inline. The review waits at the gate until the
+	 * pane admits `task`: at once when it is the shown task and the pane is
+	 * visible, else when the user goes to it; meanwhile the task is Needs
+	 * you. After admission the note is read again and the proposal worked
+	 * out from its fresh content. When `signal` aborts, the wait ends and
+	 * nothing opens; a review still opening is cancelled once it is active.
+	 */
+	private async displayDiffModalForReview(
+		task: ChatTask,
 		toolCall: BackendToolCall,
+		signal: AbortSignal,
 	): Promise<DiffReviewResult> {
-		return new Promise((resolve) => {
-			void (async () => {
-				// Determine the target file path
-				const targetPath: string =
-					typeof toolCall.params.path === "string"
-						? toolCall.params.path
-						: "unknown";
-				// Prepare content based on tool type
-				let originalContent = "";
-				let proposedContent = "";
-				const simulationErrors: string[] = [];
-
-				try {
-					// Wrap file reading and content generation in try-catch
-					const file =
-						this.app.vault.getAbstractFileByPath(targetPath);
-					if (file instanceof TFile) {
-						originalContent = await this.app.vault.read(file);
-					} else {
-						originalContent = ""; // Treat as new file creation
-					}
-
-					// Determine proposed content based on the tool type
-					if (toolCall.tool === "editFile") {
-						proposedContent =
-							(toolCall.params.code_edit as string) || ""; // Assuming code_edit holds the full proposed content
-					} else if (toolCall.tool === "replaceSelectionInFile") {
-						const original_selection = toolCall.params
-							.original_selection as string;
-						const new_content = toolCall.params
-							.new_content as string;
-						if (!originalContent.includes(original_selection)) {
-							// If original selection isn't found, maybe show modal with error or just the new content?
-							// For now, let's show the diff against the original, highlighting the intended change might fail.
-							devLog.warn(
-								`Original selection for replaceSelectionInFile not found in ${String(targetPath)}. Diff may be inaccurate.`,
-							);
-							// Fallback: show the new content as the proposed change for review, although tool execution might fail later.
-							// Alternatively, we could reject here? Let's show the diff for now.
-							proposedContent = originalContent.replace(
-								original_selection,
-								new_content,
-							);
-						} else {
-							proposedContent = originalContent.replace(
-								original_selection,
-								new_content,
-							);
-						}
-					} else if (toolCall.tool === "applyPatchesToFile") {
-						const patches = toolCall.params.patches as Patch[];
-						if (!Array.isArray(patches)) {
-							throw new Error(
-								"Invalid patches data for applyPatchesToFile.",
-							);
-						}
-						// Simulate applying patches to get proposed content
-						let simulatedContent = originalContent;
-						for (const patch of patches) {
-							const before = patch.before ?? "";
-							const oldText = patch.old;
-							const after = patch.after ?? "";
-							const newText = patch.new;
-							const contextString = before + oldText + after;
-							const contextIndex =
-								simulatedContent.indexOf(contextString);
-							if (contextIndex === -1) {
-								devLog.error(
-									`Context not found during simulation. Searching for:\n${JSON.stringify(
-										contextString,
-									)}\nin content:\n${JSON.stringify(
-										simulatedContent,
-									)}`,
-								);
-								devLog.warn(
-									`Context for patch not found during simulation: ${JSON.stringify(
-										patch,
-									)}`,
-								);
-								simulationErrors.push(
-									"Context not found for patch.",
-								); // Record error
-								continue;
-							}
-							// Simple ambiguity check for simulation - only if context is not empty
-							if (
-								contextString &&
-								simulatedContent.indexOf(
-									contextString,
-									contextIndex + 1,
-								) !== -1
-							) {
-								devLog.warn(
-									`Ambiguous context for patch found during simulation: ${JSON.stringify(
-										patch,
-									)}`,
-								);
-								simulationErrors.push(
-									"Ambiguous context for patch.",
-								); // Record error
-								continue;
-							}
-							const startIndex = contextIndex + before.length;
-							const endIndex = startIndex + oldText.length;
-							simulatedContent =
-								simulatedContent.substring(0, startIndex) +
-								newText +
-								simulatedContent.substring(endIndex);
-						}
-						proposedContent = simulatedContent;
-					} else {
-						// Handle unexpected tool types if necessary, though filtering should prevent this
-						proposedContent = `Error: Unexpected tool type '${toolCall.tool}' for diff review.`;
-					}
-
-					// Check for simulation errors before opening review
-					if (simulationErrors.length > 0) {
-						devLog.error(
-							"Simulation failed, cannot show review reliably.",
-							simulationErrors,
-						);
-						resolve({
-							applied: false,
-							message: `Could not apply patches due to context errors: ${simulationErrors.join(
-								", ",
-							)}`,
-							finalContent: originalContent, // Return original content
-							toolCallId: toolCall.id,
-						});
-						return; // Stop before opening review
-					}
-
-					// Use inline review (track changes style) instead of modal
-					const result =
-						await this.inlineReviewController.startReview(
-							targetPath,
-							originalContent,
-							proposedContent,
-							toolCall.id,
-						);
-					resolve(result);
-				} catch (error) {
-					devLog.error(
-						`Error preparing data for inline review for ${String(targetPath)}:`,
-						error,
-					);
-					// Resolve the promise with a rejected state if we can't start review
-					resolve({
-						applied: false,
-						message: `Error preparing diff review: ${error instanceof Error ? error.message : String(error)}`,
-						finalContent: originalContent, // Return original content on error
-						toolCallId: toolCall.id,
-					});
-				}
-			})();
+		const targetPath: string =
+			typeof toolCall.params.path === "string"
+				? toolCall.params.path
+				: "unknown";
+		let originalContent = "";
+		const notApplied = (message: string): DiffReviewResult => ({
+			applied: false,
+			message,
+			finalContent: originalContent,
+			toolCallId: toolCall.id,
 		});
+		const preparationFailed = (error: unknown): DiffReviewResult => {
+			devLog.error(
+				`Error preparing data for inline review for ${String(targetPath)}:`,
+				error,
+			);
+			return notApplied(
+				`Error preparing diff review: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		};
+		// Reads the note (absent: a new file) and works out the proposal.
+		const prepare = async (): Promise<
+			{ ok: true; proposedContent: string } | { ok: false; result: DiffReviewResult }
+		> => {
+			try {
+				const file = this.app.vault.getAbstractFileByPath(targetPath);
+				originalContent =
+					file instanceof TFile ? await this.app.vault.read(file) : "";
+				const { proposedContent, errors } = proposeEdit(
+					toolCall,
+					originalContent,
+				);
+				if (errors.length === 0) return { ok: true, proposedContent };
+				devLog.error(
+					"Simulation failed, cannot show review reliably.",
+					errors,
+				);
+				return {
+					ok: false,
+					result: notApplied(
+						`Could not apply patches due to context errors: ${errors.join(", ")}`,
+					),
+				};
+			} catch (error) {
+				return { ok: false, result: preparationFailed(error) };
+			}
+		};
+		const stopped = (): DiffReviewResult =>
+			notApplied("The task was stopped before the review opened.");
+
+		// A patch that does not apply now is reported without waiting.
+		const early = await prepare();
+		if (!early.ok) return early.result;
+
+		// Each pass takes the gate, re-reads the note and opens the review
+		// only if `task` is still shown when the review is about to open.
+		for (;;) {
+			let release: () => void;
+			try {
+				// Granted only while `task` is shown: a grant that comes after
+				// the user moved on is handed back and the task waits again.
+				release = await acquireWhileShown(
+					this.gate,
+					task.id,
+					() => this.isReviewShown(task.id),
+					signal,
+					() => {
+						if (this.tasks.get(task.id)) {
+							this.tasks.setState(task.id, "needs-you");
+						}
+					},
+				);
+			} catch {
+				// Aborted while waiting (Stop, ✕): nothing opens or is applied;
+				// the run's end sets the task's state.
+				return stopped();
+			}
+
+			// From here every path, `continue` included, reaches release()
+			// exactly once for this grant.
+			try {
+				try {
+					if (this.tasks.get(task.id)?.state === "needs-you") {
+						this.tasks.setState(task.id, "working");
+					}
+				} catch (error) {
+					devLog.error("Failed to update task state after review admission", error);
+				}
+				if (signal.aborted) return stopped();
+				// The note may have changed while the edit waited.
+				const fresh = await prepare();
+				if (!fresh.ok) return fresh.result;
+				if (signal.aborted) return stopped();
+				// The user moved on during the re-read: hand the slot back
+				// (finally) and wait to be admitted again.
+				if (!this.isReviewShown(task.id)) continue;
+
+				// Use inline review (track changes style) instead of modal
+				this.reviewOwner = task;
+				this.reviewOpened = false;
+				this.reviewCancelPending = false;
+				try {
+					return await this.inlineReviewController.startReview(
+						targetPath,
+						originalContent,
+						fresh.proposedContent,
+						toolCall.id,
+						() => {
+							this.reviewOpened = true;
+							// Stop/✕ asked while the review was opening.
+							if (this.reviewCancelPending || signal.aborted) {
+								void this.cancelReviewOf(task);
+							}
+						},
+					);
+				} finally {
+					this.reviewOwner = null;
+					this.reviewOpened = false;
+					this.reviewCancelPending = false;
+				}
+			} catch (error) {
+				return preparationFailed(error);
+			} finally {
+				release();
+			}
+		}
 	}
 
 	// --- Lifecycle Methods ---
 
+	/** Aborts every task's run and cancels any open review; does not wait. */
+	abortAllTasks(): void {
+		for (const task of this.tasks.list()) {
+			task.abortController?.abort();
+			this.cancelReviewOf(task).catch((error: unknown) => {
+				devLog.error("Failed to cancel inline review", error);
+			});
+		}
+	}
+
 	onClose(): Promise<void> {
 		// Cancel any pending requests
-		if (this.abortController) {
-			this.abortController.abort();
-		}
+		this.abortAllTasks();
+		this.unsubscribeTasks?.();
+		this.unsubscribeTasks = null;
+		this.plugin.setNeedsYouCount(0);
 
 		// Close any active popup
 		this.closeActivePopup();
@@ -991,39 +1329,66 @@ export class HydrateView extends ItemView {
 	// --- Chat History Methods ---
 
 	/**
-	 * Handles the "New Chat" button click
+	 * New chat: starts an idle task with the active note attached and shows
+	 * it. Every other task keeps running. No note is opened: the user is
+	 * already on it.
 	 */
-	private async handleNewChat(): Promise<void> {
-		// Save current chat if it has content
-		if (this.currentChatTurns.length > 0) {
-			await this.saveCurrentChat();
-		}
+	private handleNewChat(): void {
+		// Start clean: the input, captured selections and images are the
+		// previous chat's.
+		this.textInput.value = "";
+		this.capturedSelections = [];
+		this.attachedImages = [];
+		renderImagePreviews(this);
 
-		// Clear the current chat
-		await this.clearCurrentChat();
+		const shown = this.shownTask;
+		if (shown.state === "idle" && shown.turns.length === 0) {
+			// Reuse the empty task; re-attach the active note as auto-attach does.
+			const activeFile = this.app.workspace.getActiveFile();
+			if (activeFile) {
+				shown.attachedFiles = [activeFile.path];
+				shown.wasInitiallyAttached = true;
+			}
+			renderFilePills(this);
+			return;
+		}
+		const task = this.createTaskWithActiveNote();
+		this.tasks.show(task.id);
+		this.syncShownTask();
+	}
+
+	/** Opens the task switcher (task bar and history button). */
+	openSwitcher(): void {
+		new ChatHistoryModal(this.app, this).open();
 	}
 
 	/**
-	 * Handles the "Chat History" button click
+	 * Switcher choice of a saved chat: loads it into the shown task when that
+	 * task is idle and empty, else into a new task, which is shown.
 	 */
-	private handleChatHistory(): void {
-		const modal = new ChatHistoryModal(this.app, this, (chatHistory) => {
-			void this.loadChatHistory(chatHistory);
-		});
-		modal.open();
+	async loadSavedChat(chatHistory: ChatHistory): Promise<void> {
+		const shown = this.shownTask;
+		let task = shown;
+		if (shown.state !== "idle" || shown.turns.length > 0) {
+			task = this.createTask();
+			this.tasks.show(task.id);
+			this.syncShownTask();
+		}
+		await this.loadChatHistory(task, chatHistory);
 	}
 
 	/**
 	 * Handles the "Export Chat" button click
 	 */
 	private async handleExportChat(): Promise<void> {
-		if (this.currentChatTurns.length === 0) {
+		const task = this.shownTask;
+		if (task.turns.length === 0) {
 			new Notice("No chat content to export");
 			return;
 		}
 
 		try {
-			await this.exportChatAsNote();
+			await this.exportChatAsNote(task);
 			new Notice("Chat exported successfully");
 		} catch (error) {
 			devLog.error("Error exporting chat:", error);
@@ -1031,18 +1396,14 @@ export class HydrateView extends ItemView {
 		}
 	}
 
-	/**
-	 * Saves the current chat to the plugin settings
-	 */
-	private async saveCurrentChat(): Promise<void> {
-		if (this.currentChatTurns.length === 0) {
+	/** Saves `task`'s chat to chat history (nothing when it has no turns). */
+	async saveTask(task: ChatTask): Promise<void> {
+		if (task.turns.length === 0) {
 			return; // Nothing to save
 		}
 
 		// Generate title from first user message
-		const firstUserTurn = this.currentChatTurns.find(
-			(turn) => turn.role === "user",
-		);
+		const firstUserTurn = task.turns.find((turn) => turn.role === "user");
 		const title = firstUserTurn
 			? firstUserTurn.content.length > 50
 				? firstUserTurn.content.substring(0, 50) + "..."
@@ -1052,48 +1413,50 @@ export class HydrateView extends ItemView {
 		const now = new Date().toISOString();
 
 		const chatHistory: ChatHistory = {
-			id: this.currentChatId || this.generateChatId(),
+			id: task.chatId || this.generateChatId(),
 			title,
-			turns: [...this.currentChatTurns],
-			conversationId: this.conversationId,
-			attachedFiles: [...this.attachedFiles],
-			created: this.currentChatId
-				? this.plugin.getChatHistoryById(this.currentChatId)?.created ||
-					now
+			turns: [...task.turns],
+			conversationId: task.conversationId,
+			attachedFiles: [...task.attachedFiles],
+			created: task.chatId
+				? this.plugin.getChatHistoryById(task.chatId)?.created || now
 				: now,
 			lastModified: now,
 		};
 
+		// Set before the write: a clear during the write resets it, and the
+		// next chat must not inherit this id.
+		task.chatId = chatHistory.id;
 		await this.plugin.saveChatHistory(chatHistory);
-		this.currentChatId = chatHistory.id;
 	}
 
 	/**
-	 * Loads a chat history and restores the conversation
+	 * Loads a chat history into `task` and restores the conversation
 	 */
-	private async loadChatHistory(chatHistory: ChatHistory): Promise<void> {
+	private async loadChatHistory(
+		task: ChatTask,
+		chatHistory: ChatHistory,
+	): Promise<void> {
 		// Save current chat if it has content and is different from the one being loaded
-		if (
-			this.currentChatTurns.length > 0 &&
-			this.currentChatId !== chatHistory.id
-		) {
-			await this.saveCurrentChat();
+		if (task.turns.length > 0 && task.chatId !== chatHistory.id) {
+			await this.saveTask(task);
 		}
 
 		// Clear current chat (waits for an aborted run to settle)
-		await this.clearCurrentChat();
+		await this.clearTask(task);
 
 		// Load the selected chat
-		this.currentChatId = chatHistory.id;
-		this.currentChatTurns = [...chatHistory.turns];
-		this.conversationId = chatHistory.conversationId;
-		this.attachedFiles = [...chatHistory.attachedFiles];
+		task.chatId = chatHistory.id;
+		task.title = chatHistory.title;
+		task.turns = [...chatHistory.turns];
+		task.conversationId = chatHistory.conversationId;
+		task.attachedFiles = [...chatHistory.attachedFiles];
 
 		// Treat restored files as initially attached to allow auto-switching
-		this.wasInitiallyAttached = this.attachedFiles.length === 1;
+		task.wasInitiallyAttached = task.attachedFiles.length === 1;
 
 		// Restore the UI
-		this.restoreChatUI();
+		this.restoreChatUI(task);
 	}
 
 	/** Shows the current model's picker label on the pane's model button. */
@@ -1112,68 +1475,78 @@ export class HydrateView extends ItemView {
 	}
 
 	/**
-	 * Hides the context meter and clears its warning state. Called from
-	 * every path that ends the current conversation (new chat, history
-	 * load, and the Clear button's handleClear in eventHandlers.ts).
+	 * Drops `task`'s context meter; the pane's meter hides when `task` is
+	 * shown. Called from every path that ends a conversation (new chat,
+	 * history load, and the Clear button's handleClear in eventHandlers.ts).
 	 */
-	public resetContextMeter(): void {
+	public resetContextMeter(task: ChatTask): void {
+		task.contextMeter = null;
+		if (this.shownTask !== task || !this.contextMeterEl) return;
 		this.contextMeterEl.hide();
 		this.contextMeterEl.removeClass("hydrate-context-meter--warning");
 	}
 
-	/** Clears the current chat state. */
-	private async clearCurrentChat(): Promise<void> {
+	/** Clears `task`'s chat state, aborting its run. */
+	private async clearTask(task: ChatTask): Promise<void> {
 		// Abort any run now; the session is dropped once it has settled.
-		const sessionReset = this.resetSession();
+		const sessionReset = this.resetSession(task);
+		const shown = this.shownTask === task;
 
 		// Clear chat display
-		this.chatContainer.empty();
+		task.chatEl.empty();
 
 		// Clear input
-		this.textInput.value = "";
+		if (shown) this.textInput.value = "";
 
 		// Clear state
-		this.currentChatTurns = [];
-		this.currentChatId = null;
-		this.conversationId = null;
+		task.turns = [];
+		task.chatId = null;
+		task.title = null;
+		task.conversationId = null;
 		// attachedFiles (and the auto-attach flags) survive on purpose: the
 		// file list always contains the selected note unless the user
 		// explicitly removes a pill. loadChatHistory overwrites it anyway
 		// when restoring a saved chat.
-		this.sentFileContentRegistry.clear();
-		this.appliedRuleIds.clear();
-		this.capturedSelections = [];
+		task.sentFileContentRegistry.clear();
+		task.appliedRuleIds.clear();
 
 		// Reset context meter
-		this.resetContextMeter();
+		this.resetContextMeter(task);
 
-		// Update UI
-		renderFilePills(this);
+		if (shown) {
+			this.capturedSelections = [];
 
-		// Clear suggestions
-		this.suggestedNotes = [];
-		this.renderSuggestionPills();
+			// Update UI
+			renderFilePills(this);
+
+			// Clear suggestions
+			this.suggestedNotes = [];
+			this.renderSuggestionPills();
+		}
 
 		await sessionReset;
+		this.markIdle(task);
 	}
 
 	/**
-	 * Restores the chat UI from saved chat turns
+	 * Restores `task`'s chat UI from its turns
 	 */
-	private restoreChatUI(): void {
-		// Clear the chat container
-		this.chatContainer.empty();
+	private restoreChatUI(task: ChatTask): void {
+		// Clear the chat element
+		task.chatEl.empty();
 
 		// Set flag to prevent duplicate tracking during restoration
 		this.isRestoringFromHistory = true;
 
 		// Restore all messages
-		for (const turn of this.currentChatTurns) {
-			addMessageToChat(this, turn.role, turn.content);
+		for (const turn of task.turns) {
+			addMessageToChat(this, task, turn.role, turn.content);
 		}
 
 		// Reset flag
 		this.isRestoringFromHistory = false;
+
+		if (this.shownTask !== task) return;
 
 		// Update file pills
 		renderFilePills(this);
@@ -1223,8 +1596,11 @@ export class HydrateView extends ItemView {
 			return;
 		}
 
+		// Suggestions are for the task shown when the refresh starts.
+		const task = this.shownTask;
+
 		// Get recent chat content to generate search queries
-		const searchQueries = this.generateSearchQueriesFromChat();
+		const searchQueries = this.generateSearchQueriesFromChat(task);
 		if (searchQueries.length === 0) {
 			this.suggestedNotes = [];
 			this.renderSuggestionPills();
@@ -1251,7 +1627,7 @@ export class HydrateView extends ItemView {
 
 					for (const result of searchResults) {
 						// Skip files that are already attached
-						if (this.attachedFiles.includes(result.filePath)) {
+						if (task.attachedFiles.includes(result.filePath)) {
 							continue;
 						}
 
@@ -1278,6 +1654,9 @@ export class HydrateView extends ItemView {
 				}
 			}
 
+			// The pane moved to another task while searching.
+			if (this.shownTask !== task) return;
+
 			// Convert to array and sort by score
 			this.suggestedNotes = Array.from(allSuggestions.values())
 				.sort((a, b) => b.score - a.score)
@@ -1286,6 +1665,7 @@ export class HydrateView extends ItemView {
 			this.renderSuggestionPills();
 		} catch (error) {
 			devLog.error("Error refreshing context suggestions:", error);
+			if (this.shownTask !== task) return;
 			this.suggestedNotes = [];
 			this.renderSuggestionPills();
 		}
@@ -1294,14 +1674,14 @@ export class HydrateView extends ItemView {
 	/**
 	 * Generates search queries from recent chat turns
 	 */
-	private generateSearchQueriesFromChat(): Array<{
+	private generateSearchQueriesFromChat(task: ChatTask): Array<{
 		query: string;
 		reason: string;
 	}> {
 		const queries: Array<{ query: string; reason: string }> = [];
 
 		// Get the last few chat turns (recent context)
-		const recentTurns = this.currentChatTurns.slice(-6); // Last 6 turns
+		const recentTurns = task.turns.slice(-6); // Last 6 turns
 
 		if (recentTurns.length === 0) {
 			return queries;
@@ -1489,15 +1869,16 @@ export class HydrateView extends ItemView {
 	 * Adds a suggested note to the attached files context
 	 */
 	private addSuggestionToContext(filePath: string): void {
+		const task = this.shownTask;
 		// Check if already attached
-		if (this.attachedFiles.includes(filePath)) {
+		if (task.attachedFiles.includes(filePath)) {
 			new Notice(`${filePath} is already attached`);
 			return;
 		}
 
 		// Add to attached files
-		this.attachedFiles.push(filePath);
-		this.wasInitiallyAttached = false; // User manually added
+		task.attachedFiles.push(filePath);
+		task.wasInitiallyAttached = false; // User manually added
 
 		// Update file pills display
 		renderFilePills(this);
@@ -1527,9 +1908,9 @@ export class HydrateView extends ItemView {
 	}
 
 	/**
-	 * Exports the current chat as a formatted note
+	 * Exports `task`'s chat as a formatted note
 	 */
-	private async exportChatAsNote(): Promise<void> {
+	private async exportChatAsNote(task: ChatTask): Promise<void> {
 		// Ensure the hydrate-chats folder exists
 		const folderPath = "hydrate-chats";
 		const folder = this.app.vault.getAbstractFileByPath(folderPath);
@@ -1539,9 +1920,7 @@ export class HydrateView extends ItemView {
 		}
 
 		// Generate filename from first user message or timestamp
-		const firstUserTurn = this.currentChatTurns.find(
-			(turn) => turn.role === "user",
-		);
+		const firstUserTurn = task.turns.find((turn) => turn.role === "user");
 		let baseTitle = firstUserTurn
 			? firstUserTurn.content
 					.substring(0, 50)
@@ -1579,15 +1958,15 @@ export class HydrateView extends ItemView {
 			"---",
 			`model: "${selectedModel}"`,
 			`timestamp: ${new Date().toISOString()}`,
-			`conversation_id: ${this.conversationId || "unknown"}`,
-			`attached_files: ${this.attachedFiles.length}`,
+			`conversation_id: ${task.conversationId || "unknown"}`,
+			`attached_files: ${task.attachedFiles.length}`,
 			"---",
 			"",
 		].join("\n");
 
 		// Build dialogue content
 		let dialogueContent = "";
-		for (const turn of this.currentChatTurns) {
+		for (const turn of task.turns) {
 			if (turn.role === "user") {
 				dialogueContent += `## User:\n\n${turn.content}\n\n`;
 				// Include images if present
@@ -1606,9 +1985,9 @@ export class HydrateView extends ItemView {
 
 		// Build references section
 		let referencesContent = "### References:\n\n";
-		if (this.attachedFiles.length > 0) {
+		if (task.attachedFiles.length > 0) {
 			referencesContent +=
-				this.attachedFiles
+				task.attachedFiles
 					.map((filepath) => `- [[${filepath}]]`)
 					.join("\n") + "\n";
 		} else {
