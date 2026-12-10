@@ -1,5 +1,6 @@
 import { Notice, TFile } from "obsidian";
 import type { HydrateView } from "./hydrateView";
+import type { ChatTask } from "./chatTask";
 import { RegistryEntry } from "../../types"; // Added import
 import {
 	addMessageToChat,
@@ -27,20 +28,22 @@ import { combineMessageContent, formatFileInjection } from "./chatPayload";
 // Define types for clarity if needed, e.g., for state or complex parameters
 
 /**
- * Clears the chat input and attached files.
- * Also aborts any running request.
+ * Clears the shown task's chat and the chat input.
+ * Also aborts the task's running request.
  */
 export const handleClear = (view: HydrateView): void => {
-	// Abort any running request; the session is dropped once the run settles.
-	void view.resetSession();
-	if (view.abortController) {
-		view.abortController.abort();
-		view.abortController = null;
+	const task = view.shownTask;
+	// Abort any running request; the session is dropped once the run
+	// settles, and the task goes back to idle.
+	void view.resetSession(task).then(() => view.markIdle(task));
+	if (task.abortController) {
+		task.abortController.abort();
+		task.abortController = null;
 	}
 
 	// Reset loading state if active
-	if (view.isLoading) {
-		setDomLoadingState(view, false);
+	if (task.loadingMessage !== null) {
+		setDomLoadingState(view, task, false);
 	}
 
 	setDomTextContent(view, "");
@@ -51,43 +54,53 @@ export const handleClear = (view: HydrateView): void => {
 	view.capturedSelections = [];
 	renderDomFilePills(view);
 	renderDomImagePreviews(view);
-	view.conversationId = null;
-	view.sentFileContentRegistry.clear();
-	view.appliedRuleIds.clear();
-	view.resetContextMeter();
+	task.conversationId = null;
+	task.sentFileContentRegistry.clear();
+	task.appliedRuleIds.clear();
+	view.resetContextMeter(task);
 
 	// Clear chat history state
-	view.currentChatTurns = [];
-	view.currentChatId = null;
+	task.turns = [];
+	task.chatId = null;
+	task.title = null;
 
-	while (view.chatContainer.firstChild) {
-		view.chatContainer.removeChild(view.chatContainer.firstChild);
+	while (task.chatEl.firstChild) {
+		task.chatEl.removeChild(task.chatEl.firstChild);
 	}
-	addMessageToChat(view, "system", "Chat cleared. New conversation started.");
+	addMessageToChat(
+		view,
+		task,
+		"system",
+		"Chat cleared. New conversation started.",
+	);
 	view.textInput.addClass("hydrate-textarea-auto-height");
 	view.textInput.dispatchEvent(new Event("input"));
 	view.textInput.focus();
 };
 
 /** Shows the refusal and returns true when the selected custom model is set up without image support. */
-function refuseImages(view: HydrateView): boolean {
+function refuseImages(view: HydrateView, task: ChatTask): boolean {
 	const refusal = customImageRefusal(view.plugin.settings, view.plugin.getSelectedModel());
 	if (!refusal) return false;
-	addMessageToChat(view, "system", refusal, true);
+	addMessageToChat(view, task, "system", refusal, true);
 	return true;
 }
 
 /**
  * Handles image files dropped into the input area.
  */
-async function handleImageDrop(view: HydrateView, files: File[]): Promise<void> {
-	if (refuseImages(view)) return;
+async function handleImageDrop(
+	view: HydrateView,
+	task: ChatTask,
+	files: File[],
+): Promise<void> {
+	if (refuseImages(view, task)) return;
 	const { attachments, errors } = await processImageFiles(files);
 
 	// Show errors if any
 	if (errors.length > 0) {
 		errors.forEach((error) => {
-			addMessageToChat(view, "system", error, true);
+			addMessageToChat(view, task, "system", error, true);
 		});
 	}
 
@@ -110,14 +123,15 @@ export const handlePaste = async (view: HydrateView, event: ClipboardEvent): Pro
 
 	// Prevent default paste behavior for images
 	event.preventDefault();
-	if (refuseImages(view)) return;
+	const task = view.shownTask;
+	if (refuseImages(view, task)) return;
 
 	const { attachments, errors } = await processImageFiles(imageFiles);
 
 	// Show errors if any
 	if (errors.length > 0) {
 		errors.forEach((error) => {
-			addMessageToChat(view, "system", error, true);
+			addMessageToChat(view, task, "system", error, true);
 		});
 	}
 
@@ -142,6 +156,7 @@ function renderImagePreviews(view: HydrateView): void {
 export const handleDrop = async (view: HydrateView, event: DragEvent): Promise<void> => {
 	event.preventDefault();
 	event.stopPropagation();
+	const task = view.shownTask;
 	const containerEl = view.containerEl;
 	const inputSection = containerEl.querySelector(".hydrate-input-section");
 	if (!inputSection) return;
@@ -155,7 +170,7 @@ export const handleDrop = async (view: HydrateView, event: DragEvent): Promise<v
 	// Check for image files first
 	const imageFiles = extractImagesFromDataTransfer(event.dataTransfer);
 	if (imageFiles.length > 0) {
-		await handleImageDrop(view, imageFiles);
+		await handleImageDrop(view, task, imageFiles);
 		return;
 	}
 
@@ -267,9 +282,9 @@ export const handleDrop = async (view: HydrateView, event: DragEvent): Promise<v
 		}
 
 		if (vaultPath) {
-			if (!view.attachedFiles.includes(vaultPath)) {
-				view.attachedFiles.push(vaultPath);
-				view.wasInitiallyAttached = false;
+			if (!task.attachedFiles.includes(vaultPath)) {
+				task.attachedFiles.push(vaultPath);
+				task.wasInitiallyAttached = false;
 				filesAdded++;
 			} else {
 				// Optional: Notice if file already attached
@@ -295,17 +310,18 @@ export const handleDrop = async (view: HydrateView, event: DragEvent): Promise<v
  * Removes a specific file pill and the corresponding file from the attached list.
  */
 export const removeFilePill = (view: HydrateView, filePath: string): void => {
-	const initialLength = view.attachedFiles.length;
-	view.attachedFiles = view.attachedFiles.filter(
+	const task = view.shownTask;
+	const initialLength = task.attachedFiles.length;
+	task.attachedFiles = task.attachedFiles.filter(
 		(path: string) => path !== filePath,
 	);
-	const removed = initialLength > view.attachedFiles.length;
+	const removed = initialLength > task.attachedFiles.length;
 
 	if (removed) {
 		// If we're removing the last file, or if we had only one file and it was initially attached,
 		// reset the flag so the next active file can be auto-attached
-		if (view.attachedFiles.length === 0) {
-			view.wasInitiallyAttached = false;
+		if (task.attachedFiles.length === 0) {
+			task.wasInitiallyAttached = false;
 		}
 
 		if (filePath === view.initialFilePathFromState) {
@@ -317,10 +333,12 @@ export const removeFilePill = (view: HydrateView, filePath: string): void => {
 };
 
 /**
- * Sends the current input and attached files to the agent.
+ * Sends the current input and attached files to the agent, on the task shown
+ * when Send was pressed. Everything after the first await uses that task.
  */
 export const handleSend = async (view: HydrateView): Promise<void> => {
-	if (view.isLoading) return;
+	const task = view.shownTask;
+	if (task.loadingMessage !== null) return;
 
 	if (
 		view.suggestions.length > 0 &&
@@ -332,21 +350,24 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 	}
 
 	// Images attached before switching to a custom model without image support stay attached.
-	if (view.attachedImages.length > 0 && refuseImages(view)) return;
+	if (view.attachedImages.length > 0 && refuseImages(view, task)) return;
 
 	const originalMessageContent = view.textInput.value.trim();
+	// The images this message sends, taken before the first await. The
+	// input's image list is pane-wide; only these leave it when the run ends.
+	const sentImages = [...view.attachedImages];
 
 	// --- Handle /create-view command ---
 	if (isCreateViewCommand(originalMessageContent)) {
 		setDomTextContent(view, ""); // Clear input
-		await handleCreateView(view, originalMessageContent);
+		await handleCreateView(view, task, originalMessageContent);
 		return;
 	}
 
 	// --- Handle /edit-view command ---
 	if (isEditViewCommand(originalMessageContent)) {
 		setDomTextContent(view, ""); // Clear input
-		await handleEditViewCommand(view, originalMessageContent);
+		await handleEditViewCommand(view, task, originalMessageContent);
 		return;
 	}
 
@@ -375,8 +396,8 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 		} text selections were captured.\n\nTo use text selections:\n1. Select text in a note\n2. Right-click and choose "Capture Selection for Hydrate"\n3. Then use /select01, /select02, etc. in your message\n\nAlternatively, you can replace "${
 			orphanedTokens[0]
 		}" with the actual text you want to modify.`;
-		addMessageToChat(view, "system", errorMsg, true);
-		setDomLoadingState(view, false);
+		addMessageToChat(view, task, "system", errorMsg, true);
+		setDomLoadingState(view, task, false);
 		return; // Exit early to prevent sending malformed message
 	}
 
@@ -438,8 +459,8 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 
 	// --- Step 3: Read and Inject Attached File Contents ---
 	let fileContentsToSend = "";
-	const currentAttachedFiles = [...view.attachedFiles];
-	const currentConvoId = view.conversationId; // Can be null on first turn
+	const currentAttachedFiles = [...task.attachedFiles];
+	const currentConvoId = task.conversationId; // Can be null on first turn
 
 	// --- NEW: Step 3: Inject Rules Based on Frontmatter ---
 	let rulesContextToSend = "";
@@ -465,10 +486,10 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 				}
 
 				for (const ruleId of currentFileRuleIds) {
-					if (ruleId && !view.appliedRuleIds.has(ruleId)) {
+					if (ruleId && !task.appliedRuleIds.has(ruleId)) {
 						const rule = view.plugin.getRuleById(ruleId);
 						if (rule) {
-							view.appliedRuleIds.add(ruleId);
+							task.appliedRuleIds.add(ruleId);
 							// rulesToApplyThisTurn.push(rule); // Optional
 							rulesContextToSend += `\n\n--- Begin Applied Rule: ${rule.id} ---\n${rule.ruleText}\n--- End Applied Rule: ${rule.id} ---\n`;
 						}
@@ -500,7 +521,7 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 			shouldSendContent = true;
 		} else if (
 			registryKey &&
-			!view.sentFileContentRegistry.has(registryKey)
+			!task.sentFileContentRegistry.has(registryKey)
 		) {
 			// Subsequent turn, not sent yet for this convo
 			shouldSendContent = true;
@@ -514,7 +535,7 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 					fileContentsToSend += formatFileInjection(filePath, content);
 					// Add to registry ONLY if we have a convo ID (won't have one on the very first send)
 					if (registryKey) {
-						view.sentFileContentRegistry.add(registryKey);
+						task.sentFileContentRegistry.add(registryKey);
 					}
 				} else {
 					devLog.warn(
@@ -544,11 +565,11 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 
 	// Save images to vault for persistent storage (chat history)
 	let storedImages: StoredImageAttachment[] = [];
-	if (view.attachedImages.length > 0) {
-		devLog.debug(`Attempting to save ${view.attachedImages.length} images to vault`);
+	if (sentImages.length > 0) {
+		devLog.debug(`Attempting to save ${sentImages.length} images to vault`);
 		try {
 			storedImages = await Promise.all(
-				view.attachedImages.map((img, index) =>
+				sentImages.map((img, index) =>
 					saveImageToVault(view.plugin.app, img, index)
 				)
 			);
@@ -562,6 +583,7 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 
 	addMessageToChat(
 		view,
+		task,
 		"user",
 		originalMessageContent ||
 			`(Sent with ${currentAttachedFiles.length} attached file(s))`,
@@ -569,7 +591,7 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 		undefined,
 		storedImages.length > 0
 			? storedImages
-			: view.attachedImages.map((img) => ({ data: img.data, mimeType: img.mimeType }))
+			: sentImages.map((img) => ({ data: img.data, mimeType: img.mimeType }))
 	);
 	// --- END: Apply diff for conditional send and user message ---
 
@@ -600,18 +622,21 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 	}
 
 	const images =
-		view.attachedImages.length > 0
-			? view.attachedImages.map((img) => ({
+		sentImages.length > 0
+			? sentImages.map((img) => ({
 					data: img.data,
 					mimeType: img.mimeType,
 				}))
 			: undefined;
 
-	setDomTextContent(view, "");
-	setDomSuggestions(view, []);
+	const shown = view.shownTask === task;
+	if (shown) {
+		setDomTextContent(view, "");
+		setDomSuggestions(view, []);
+	}
 
 	try {
-		await view.runAgent({
+		await view.runAgent(task, {
 			text: combinedPayload,
 			images,
 			vaultInstructions,
@@ -623,15 +648,19 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 			error instanceof Error
 				? error.message
 				: "Failed to reach the model provider";
-		addMessageToChat(view, "system", `Error: ${errorMessage}`, true);
-		setDomLoadingState(view, false);
+		addMessageToChat(view, task, "system", `Error: ${errorMessage}`, true);
+		setDomLoadingState(view, task, false);
 	} finally {
-		view.textInput.focus();
-		view.textInput.addClass("hydrate-textarea-auto-height");
-		view.textInput.dispatchEvent(new Event("input"));
-		// Ensure captured selection is cleared even on error
-		view.capturedSelections = [];
-		view.attachedImages = [];
+		if (view.shownTask === task) {
+			view.textInput.focus();
+			view.textInput.addClass("hydrate-textarea-auto-height");
+			view.textInput.dispatchEvent(new Event("input"));
+			// Ensure captured selection is cleared even on error
+			view.capturedSelections = [];
+		}
+		view.attachedImages = view.attachedImages.filter(
+			(img) => !sentImages.includes(img),
+		);
 		renderImagePreviews(view);
 	}
 };
@@ -641,7 +670,8 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
  * run ends with an AbortError, which runAgent does not report again.
  */
 export const handleStop = async (view: HydrateView): Promise<void> => {
-	if (!view.isLoading || !view.abortController) {
+	const task = view.shownTask;
+	if (task.loadingMessage === null || !task.abortController) {
 		devLog.warn("Hydrate: Stop clicked, but no request is active.");
 		return;
 	}
@@ -649,18 +679,21 @@ export const handleStop = async (view: HydrateView): Promise<void> => {
 	devLog.debug("Hydrate: Stop requested. Aborting current request...");
 
 	// Abort the frontend fetch request immediately
-	view.abortController.abort();
-	view.abortController = null; // Clear the controller
+	task.abortController.abort();
+	task.abortController = null; // Clear the controller
 
 	// Stop the loading state visually
-	setDomLoadingState(view, false);
+	setDomLoadingState(view, task, false);
 
 	// Inform the user
-	addMessageToChat(view, "system", "Request stopped by user.");
+	addMessageToChat(view, task, "system", "Request stopped by user.");
 
 	// Ensure UI is fully reset (e.g., re-enable input if needed)
 	view.textInput.disabled = false;
 	view.textInput.focus();
+
+	// Close this task's open inline review; the aborted run applies nothing.
+	await view.cancelReviewOf(task);
 };
 
 /**
@@ -734,9 +767,10 @@ export const handleInputChange = (view: HydrateView): void => {
 				view,
 				(selectedFile: TFile) => {
 					// Add the file to attached files if not already present
-					if (!view.attachedFiles.includes(selectedFile.path)) {
-						view.attachedFiles.push(selectedFile.path);
-						view.wasInitiallyAttached = false; // User manually added a file
+					const task = view.shownTask;
+					if (!task.attachedFiles.includes(selectedFile.path)) {
+						task.attachedFiles.push(selectedFile.path);
+						task.wasInitiallyAttached = false; // User manually added a file
 						renderDomFilePills(view);
 					}
 

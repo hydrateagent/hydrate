@@ -59,12 +59,15 @@ export class InlineReviewController {
   /**
    * Start an inline review session for proposed file changes.
    * Returns a promise that resolves when the user completes the review.
+   * `onOpened` runs once the review is active and `cancel()` settles it; it
+   * does not run when the review ends early (file not found, no changes).
    */
   public async startReview(
     filePath: string,
     originalContent: string,
     proposedContent: string,
-    toolCallId: string
+    toolCallId: string,
+    onOpened?: () => void
   ): Promise<DiffReviewResult> {
     // Clean up any existing review session first
     this.cleanup();
@@ -218,6 +221,7 @@ export class InlineReviewController {
     // Return a promise that resolves when review is complete
     return new Promise<DiffReviewResult>((resolve) => {
       this.resolvePromise = resolve;
+      onOpened?.();
     });
   }
 

@@ -18,6 +18,7 @@ import {
 	ChatHistory, // Added for chat history feature
 } from "./types"; // Corrected path
 import { ReactViewHost } from "./ReactViewHost"; // Corrected path
+import { createSerialQueue } from "./utils/serialQueue";
 import { ConversationStore } from "./agent/store";
 import { vaultConversationFiles } from "./agent/obsidian/vaultConversationFiles";
 import IssueBoardView from "./components/IssueBoardView"; // Corrected path
@@ -156,6 +157,8 @@ export default class HydratePlugin extends Plugin {
 	viewLoader: ViewLoader | null = null; // Custom view loader
 	conversationStore: ConversationStore; // Agent conversations, one JSON file each
 	settingTab: HydrateSettingTab | null = null;
+	ribbonIconEl: HTMLElement | null = null;
+	ribbonCountEl: HTMLElement | null = null;
 	// One per plugin instance, so refreshes are serialized across sends.
 	readonly chatgptFetch: typeof fetch = createNodeFetch();
 	readonly chatgptKeeper = new TokenKeeper(
@@ -451,10 +454,24 @@ export default class HydratePlugin extends Plugin {
 			async () => {
 				// Open the pane when the icon is clicked
 				await this.activateView();
+				// Then go to the first task that needs the user
+				const view = this.app.workspace
+					.getLeavesOfType(HYDRATE_VIEW_TYPE)
+					.map((leaf) => leaf.view)
+					.find((v) => v instanceof HydrateView);
+				if (view instanceof HydrateView) {
+					const [first] = view.tasks.needingYou();
+					if (first) await view.goToTask(first);
+				}
 			},
 		);
 		// Perform additional things with the ribbon
 		ribbonIconEl.addClass("hydrate-ribbon-class");
+		this.ribbonIconEl = ribbonIconEl;
+		this.ribbonCountEl = ribbonIconEl.createSpan({
+			cls: "hydrate-ribbon-count",
+		});
+		this.setNeedsYouCount(0);
 
 		// This adds a settings tab so the user can configure various aspects of the plugin
 		this.settingTab = new HydrateSettingTab(this.app, this);
@@ -562,6 +579,14 @@ export default class HydratePlugin extends Plugin {
 	}
 
 	// --- Activate/Deactivate View ---
+	/** Shows how many tasks need the user on the ribbon icon; hidden at 0. */
+	setNeedsYouCount(n: number): void {
+		const el = this.ribbonCountEl;
+		if (!el) return;
+		el.setText(String(n));
+		el.toggleClass("is-hidden", n <= 0);
+	}
+
 	async activateView() {
 		const { workspace } = this.app;
 		let sourceFilePath: string | null = null;
@@ -593,7 +618,7 @@ export default class HydratePlugin extends Plugin {
 			if (
 				sourceFilePath &&
 				existingLeaf.view instanceof HydrateView &&
-				existingLeaf.view.attachedFiles.length === 0
+				existingLeaf.view.shownTask.attachedFiles.length === 0
 			) {
 				existingLeaf.view.attachInitialFile(sourceFilePath);
 			} else {
@@ -871,6 +896,11 @@ export default class HydratePlugin extends Plugin {
 	// --- End Layout Change Handler ---
 
 	onunload() {
+		// Stop every running task; Obsidian does not always close the pane first.
+		for (const leaf of this.app.workspace.getLeavesOfType(HYDRATE_VIEW_TYPE)) {
+			if (leaf.view instanceof HydrateView) leaf.view.abortAllTasks();
+		}
+		this.ribbonCountEl = null;
 		// Stop a pending "Continue with ChatGPT" (closes its local listener).
 		this.settingTab?.cancelChatgptSignIn();
 		// Clean up internal resources only
@@ -1025,6 +1055,12 @@ export default class HydratePlugin extends Plugin {
 		return this.settings.chatHistories?.find((chat) => chat.id === id);
 	}
 
+	/**
+	 * Chat history writes go through this queue so parallel task ends do not
+	 * write data.json at the same moment.
+	 */
+	private readonly chatHistorySaves = createSerialQueue();
+
 	async saveChatHistory(chatHistory: ChatHistory): Promise<void> {
 		if (!this.settings.chatHistories) {
 			this.settings.chatHistories = [];
@@ -1042,7 +1078,7 @@ export default class HydratePlugin extends Plugin {
 			this.settings.chatHistories.push(chatHistory);
 		}
 
-		await this.saveSettings();
+		await this.chatHistorySaves(() => this.saveSettings());
 	}
 
 	async deleteChatHistory(id: string): Promise<void> {
@@ -1063,7 +1099,7 @@ export default class HydratePlugin extends Plugin {
 			(chat) => chat.id !== id,
 		);
 
-		await this.saveSettings();
+		await this.chatHistorySaves(() => this.saveSettings());
 	}
 	// --- End Chat History Helper functions ---
 

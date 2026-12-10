@@ -2,6 +2,7 @@ import { MarkdownRenderer, Notice, setIcon, TFile } from "obsidian";
 import { devLog } from "../../utils/logger";
 import { createThrottle } from "../../utils/throttle";
 import { HydrateView } from "./hydrateView"; // Corrected path
+import type { ChatTask } from "./chatTask";
 import { RegistryEntry, ChatTurn, ChatImage, isStoredImage } from "../../types"; // Corrected path (up two levels from components/HydrateView)
 import { getImageDataUrl } from "./imageUtils";
 import {
@@ -10,24 +11,21 @@ import {
 } from "./eventHandlers"; // Import the handler
 
 /**
- * Adds a message to the chat container with appropriate styling.
+ * Adds a message to `task`'s chat with appropriate styling, and records the
+ * turn on `task` (except system messages and history restores).
  * @param rawTextForCopy - Optional raw markdown text for copy button when content is HTMLElement
  */
 export function addMessageToChat(
 	view: HydrateView,
+	task: ChatTask,
 	role: "user" | "agent" | "system",
 	content: string | HTMLElement,
 	isError: boolean = false,
 	rawTextForCopy?: string,
 	images?: ChatImage[],
 ): void {
-	const chatContainer = view.chatContainer; // Access private member
-	const plugin = view.plugin; // Access private member
-
-	if (!chatContainer) {
-		devLog.error("Hydrate DOM Utils: chatContainer is null!");
-		return;
-	}
+	const chatContainer = task.chatEl;
+	const plugin = view.plugin;
 
 	const messageClasses = [
 		"hydrate-message",
@@ -265,10 +263,11 @@ export function addMessageToChat(
 		};
 		// Only add to history if we're not currently restoring from history
 		if (!view.isRestoringFromHistory) {
-			view.currentChatTurns.push(chatTurn);
+			task.turns.push(chatTurn);
 
-			// Refresh context suggestions after new messages (but not for system messages)
-			if (role === "user" || role === "agent") {
+			// Refresh context suggestions after new messages (but not for
+			// system messages); suggestions belong to the shown task.
+			if ((role === "user" || role === "agent") && view.shownTask === task) {
 				// Use setTimeout to avoid blocking the UI
 				window.setTimeout(() => {
 					void view.refreshContextSuggestions?.();
@@ -310,7 +309,10 @@ export function addMessageToChat(
  * DOM-free throttling logic is extracted into throttle.ts specifically so
  * it can be tested in isolation; see throttle.test.ts.
  */
-export function createStreamingAgentMessage(view: HydrateView): {
+export function createStreamingAgentMessage(
+	view: HydrateView,
+	task: ChatTask,
+): {
 	el: HTMLElement;
 	update(text: string): void;
 	updateThinking(text: string): void;
@@ -318,7 +320,7 @@ export function createStreamingAgentMessage(view: HydrateView): {
 	teardown(): void;
 	commitThinkingOnly(): void;
 } {
-	const chatContainer = view.chatContainer;
+	const chatContainer = task.chatEl;
 	const plugin = view.plugin;
 
 	const messageClasses = [
@@ -444,11 +446,13 @@ export function createStreamingAgentMessage(view: HydrateView): {
 				content: finalText,
 				timestamp: new Date().toISOString(),
 			};
-			view.currentChatTurns.push(chatTurn);
+			task.turns.push(chatTurn);
 
-			window.setTimeout(() => {
-				void view.refreshContextSuggestions?.();
-			}, 1000);
+			if (view.shownTask === task) {
+				window.setTimeout(() => {
+					void view.refreshContextSuggestions?.();
+				}, 1000);
+			}
 		}
 	};
 
@@ -490,102 +494,29 @@ export function createStreamingAgentMessage(view: HydrateView): {
 }
 
 /**
- * Sets the loading state of the UI elements (buttons, input).
+ * Records `task`'s loading state (and its loading-line text). The pane's
+ * shared controls (Send, Stop, input, loading line) follow only when `task`
+ * is the shown task; a later show re-renders them from the task.
  */
 export function setLoadingState(
 	view: HydrateView,
+	task: ChatTask,
 	loading: boolean,
 	customMessage?: string,
 ): void {
-	// Access private members via 'any' cast or make them accessible
-	view.isLoading = loading;
-	const textInput = view.textInput;
-	const stopButton = view.stopButton;
-	const loadingIndicator = view.loadingIndicator;
-	const chatContainer = view.chatContainer;
-	const containerEl = view.containerEl; // Public member
-
-	// Find the actual send button (it has class 'hydrate-overlay-button' and text 'Send')
-	const buttons = Array.from(
-		containerEl.querySelectorAll(".hydrate-overlay-button"),
-	);
-	let sendButton: HTMLButtonElement | null = null;
-
-	for (const button of buttons) {
-		if (
-			button.textContent?.trim() === "Send" ||
-			button.textContent?.trim() === "Sending..."
-		) {
-			sendButton = button as HTMLButtonElement;
-			break;
-		}
-	}
-
-	// Update send button
-	if (sendButton) {
-		sendButton.disabled = loading;
-		sendButton.textContent = loading ? "Sending..." : "Send";
-	}
-
-	// Update text input
-	if (textInput) {
-		textInput.disabled = loading;
-	}
-
-	// Update stop button
-	if (stopButton) {
-		if (loading) {
-			stopButton.removeClass("hydrate-stop-button-default");
-			stopButton.removeClass("hydrate-stop-button-hidden");
-			stopButton.addClass("hydrate-stop-button-visible");
-		} else {
-			stopButton.removeClass("hydrate-stop-button-visible");
-			stopButton.addClass("hydrate-stop-button-hidden");
-		}
-		stopButton.disabled = !loading;
-	}
-
-	// Show/hide loading indicator in chat
-	if (loadingIndicator) {
-		if (loading) {
-			loadingIndicator.empty();
-			loadingIndicator.addClass("hydrate-loading-indicator");
-			loadingIndicator.removeClass("hydrate-loading-indicator-hidden");
-
-			// Use custom message or default
-			const message = customMessage || "Agent is thinking";
-
-			// Create animated dots
-			loadingIndicator.createSpan({
-				text: message,
-			});
-			loadingIndicator.createSpan({
-				cls: "hydrate-loading-dots",
-				text: "...",
-			});
-
-			// CSS animation is now defined in hydrate-styles.css
-
-			// Scroll to show the loading indicator
-			if (chatContainer) {
-				window.requestAnimationFrame(() => {
-					chatContainer.scrollTop = chatContainer.scrollHeight;
-				});
-			}
-		} else {
-			loadingIndicator.addClass("hydrate-loading-indicator-hidden");
-			loadingIndicator.removeClass("hydrate-loading-indicator");
-			loadingIndicator.empty();
-		}
-	}
+	task.loadingMessage = loading ? customMessage || "Agent is thinking" : null;
+	if (view.shownTask !== task) return;
+	view.renderShownTaskControls();
 }
 
 /**
- * Renders the file pills for attached files.
+ * Renders the file pills for the shown task's attached files.
  */
 export function renderFilePills(view: HydrateView): void {
 	const filePillsContainer = view.filePillsContainer;
-	const attachedFiles = view.attachedFiles; // Public member
+	const attachedFiles = view.shownTask.attachedFiles;
+	// The task's name is its first attached file.
+	view.renderTaskBar();
 
 	if (!filePillsContainer) {
 		devLog.error("Hydrate DOM Utils: filePillsContainer is null!");
@@ -838,9 +769,10 @@ export function selectNoteSearchResult(view: HydrateView, index: number): void {
 	if (!selectedFile?.path) return;
 
 	// Add the file to attached files if not already present
-	if (!view.attachedFiles.includes(selectedFile.path)) {
-		view.attachedFiles.push(selectedFile.path);
-		view.wasInitiallyAttached = false; // User manually added a file
+	const task = view.shownTask;
+	if (!task.attachedFiles.includes(selectedFile.path)) {
+		task.attachedFiles.push(selectedFile.path);
+		task.wasInitiallyAttached = false; // User manually added a file
 		renderFilePills(view);
 	}
 

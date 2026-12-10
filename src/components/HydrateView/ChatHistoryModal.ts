@@ -3,45 +3,94 @@ import { ChatHistory } from "../../types";
 import { HydrateView } from "./hydrateView";
 import { devLog } from "../../utils/logger";
 import { ConfirmationModal } from "../../utils/ConfirmationModal";
+import { switcherItems, type SwitcherItem } from "./switcherItems";
+import { taskStateLabel } from "./taskBar";
+import type { ChatTask } from "./chatTask";
 
-export class ChatHistoryModal extends FuzzySuggestModal<ChatHistory> {
+/**
+ * The task switcher: live tasks, then saved chats. Choosing a task goes to
+ * it; choosing a saved chat loads it. ✕ on a task stops, saves and removes
+ * it; ✕ on a saved chat deletes it after confirmation.
+ */
+export class ChatHistoryModal extends FuzzySuggestModal<SwitcherItem> {
 	private view: HydrateView;
-	private onSelect: (chatHistory: ChatHistory) => void;
 
-	constructor(
-		app: App,
-		view: HydrateView,
-		onSelect: (chatHistory: ChatHistory) => void,
-	) {
+	constructor(app: App, view: HydrateView) {
 		super(app);
 		this.view = view;
-		this.onSelect = onSelect;
-		this.setPlaceholder("Search for a chat history to load...");
+		this.setPlaceholder("Search tasks and chats…");
 	}
 
-	getItems(): ChatHistory[] {
-		return this.view.plugin
-			.getChatHistories()
-			.sort(
-				(a, b) =>
-					new Date(b.lastModified).getTime() -
-					new Date(a.lastModified).getTime(),
-			);
+	getItems(): SwitcherItem[] {
+		return switcherItems(
+			this.view.tasks.list(),
+			this.view.plugin.getChatHistories(),
+		);
 	}
 
-	getItemText(chatHistory: ChatHistory): string {
-		return chatHistory.title;
+	getItemText(item: SwitcherItem): string {
+		if (item.kind === "task") {
+			const task = item.task;
+			return `${task.name} ${task.title ?? ""} ${taskStateLabel(task.state)}`;
+		}
+		return item.chat.title;
 	}
 
-	renderSuggestion(item: FuzzyMatch<ChatHistory>, el: HTMLElement): void {
-		const chat = item.item;
+	renderSuggestion(match: FuzzyMatch<SwitcherItem>, el: HTMLElement): void {
+		const item = match.item;
+		if (item.kind === "task") {
+			this.renderTaskRow(item.task, el);
+		} else {
+			this.renderSavedRow(item.chat, el);
+		}
+		el.addClass("hydrate-flex-container");
+	}
 
-		// Create container for the suggestion content
+	onChooseItem(item: SwitcherItem): void {
+		if (item.kind === "task") {
+			void this.view.goToTask(item.task);
+		} else {
+			void this.view.loadSavedChat(item.chat);
+		}
+	}
+
+	/** Recomputes the list after a row was removed (public API: the input event). */
+	private refreshList(): void {
+		this.inputEl.dispatchEvent(new Event("input"));
+	}
+
+	private renderTaskRow(task: ChatTask, el: HTMLElement): void {
+		const content = el.createDiv({ cls: "hydrate-suggestion-content" });
+		content.createDiv({ text: task.name, cls: "hydrate-suggestion-title" });
+		content.createEl("small", {
+			text: taskStateLabel(task.state),
+			cls: "hydrate-suggestion-note",
+		});
+
+		const closeButton = el.createEl("button", {
+			cls: "hydrate-chat-history-delete-button",
+			text: "✕",
+			attr: { title: "Stop, save and close this task" },
+		});
+		closeButton.addEventListener("click", (e) => {
+			e.stopPropagation();
+			e.preventDefault();
+			void (async () => {
+				try {
+					await this.view.closeTask(task);
+				} catch (error) {
+					devLog.error("Error closing task:", error);
+				}
+				this.refreshList();
+			})();
+		});
+	}
+
+	private renderSavedRow(chat: ChatHistory, el: HTMLElement): void {
 		const contentContainer = el.createDiv({
 			cls: "hydrate-suggestion-content",
 		});
 
-		// Main title
 		contentContainer.createDiv({
 			text: chat.title,
 			cls: "hydrate-suggestion-title",
@@ -72,31 +121,27 @@ export class ChatHistoryModal extends FuzzySuggestModal<ChatHistory> {
 			});
 		}
 
-		// Create delete button
 		const deleteButton = el.createEl("button", {
 			cls: "hydrate-chat-history-delete-button",
 			text: "✕",
 			attr: { title: "Delete this chat" },
 		});
 
-		// Handle delete button click
 		deleteButton.addEventListener("click", (e) => {
 			e.stopPropagation(); // Prevent selecting the item
 			e.preventDefault();
 
-			// Confirm deletion using custom modal
 			new ConfirmationModal(
 				this.app,
 				`Are you sure you want to delete "${chat.title}"?`,
 				() => {
 					void (async () => {
 						try {
-							await this.view.plugin.deleteChatHistory(chat.id);
-
-							// Modal will automatically refresh since getItems() fetches current data
+							await this.view.deleteSavedChat(chat.id);
 						} catch (error) {
 							devLog.error("Error deleting chat history:", error);
 						}
+						this.refreshList();
 					})();
 				},
 				undefined,
@@ -104,12 +149,5 @@ export class ChatHistoryModal extends FuzzySuggestModal<ChatHistory> {
 				"Cancel",
 			).open();
 		});
-
-		// Apply flexbox layout styling via CSS class
-		el.addClass("hydrate-flex-container");
-	}
-
-	onChooseItem(chatHistory: ChatHistory): void {
-		this.onSelect(chatHistory);
 	}
 }
