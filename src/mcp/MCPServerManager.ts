@@ -149,7 +149,7 @@ export class MCPServerManager extends EventEmitter {
 		}
 
 		const fullConfig = MCPServerConfigValidator.withDefaults(configWithId);
-		const server = new MCPServer(fullConfig, this.customPaths);
+		const server = new MCPServer(fullConfig, () => this.customPaths);
 
 		// Set up event forwarding
 		this.setupServerEventHandlers(serverId, server);
@@ -626,7 +626,7 @@ export class MCPServerManager extends EventEmitter {
 			}
 
 			// Create a temporary server instance
-			const testServer = new MCPServer(config, this.customPaths);
+			const testServer = new MCPServer(config, () => this.customPaths);
 
 			try {
 				// Start the server

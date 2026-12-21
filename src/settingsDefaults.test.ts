@@ -4,6 +4,7 @@ import {
 	DEFAULT_CONVERSATION_RULE,
 	needsInitialSave,
 	normalizeSettings,
+	resolveAttachmentsFolder,
 } from "./settingsDefaults";
 
 const DEFAULT_ISSUE_ENTRY_SHAPE = {
@@ -391,5 +392,27 @@ describe("model upgrades", () => {
 	it("keeps saved custom provider values", () => {
 		const s = normalizeSettings({ customProviderEnabled: true, customBaseUrl: "http://h/v1", customContextWindow: 8192 });
 		expect([s.customProviderEnabled, s.customBaseUrl, s.customContextWindow]).toEqual([true, "http://h/v1", 8192]);
+	});
+});
+
+describe("attachments folder", () => {
+	it("defaults when settings are absent", () => {
+		expect(normalizeSettings(null).attachmentsFolder).toBe("hydrate-chats/files");
+	});
+
+	it.each([
+		["slashes and spaces", "  /my/files/ ", "my/files"],
+		["blank", "   ", "hydrate-chats/files"],
+		["only slashes", " // ", "hydrate-chats/files"],
+		["doubled slashes", "a//b///c", "a/b/c"],
+		["plain", "docs", "docs"],
+		["backslashes become slashes", "a\\b\\", "a/b"],
+	])("resolveAttachmentsFolder: %s", (name, raw, expected) => {
+		expect(resolveAttachmentsFolder(raw), name).toBe(expected);
+	});
+
+	it("normalizes a saved value and repairs a non-string", () => {
+		expect(normalizeSettings({ attachmentsFolder: " /x/y/ " }).attachmentsFolder).toBe("x/y");
+		expect(normalizeSettings({ attachmentsFolder: 5 }).attachmentsFolder).toBe("hydrate-chats/files");
 	});
 });

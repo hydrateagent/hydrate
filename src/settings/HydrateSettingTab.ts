@@ -8,6 +8,7 @@ import {
 	type DropdownComponent,
 } from "obsidian";
 import HydratePlugin from "../main"; // Corrected path & ADDED IMPORTS
+import { resolveAttachmentsFolder } from "../settingsDefaults";
 import { INPUT_LIMIT_RANGE, OUTPUT_LIMIT_RANGE } from "../modelLimits";
 import { modelDefaultsFor, modelOptions, tokenLimitKey, type OpenaiSource } from "../models";
 import { bindContextWindowInput } from "./contextWindowField";
@@ -31,6 +32,7 @@ import {
 	MCPServerHealth,
 } from "../mcp/MCPServerConfig"; // <<< IMPORT MCP TYPES
 import { ConfirmationModal } from "../utils/ConfirmationModal";
+import { parseCustomPaths } from "../mcp/MCPServer";
 
 export class HydrateSettingTab extends PluginSettingTab {
 	plugin: HydratePlugin;
@@ -661,6 +663,19 @@ export class HydrateSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
+			.setName("Attached files folder")
+			.setDesc("Vault folder for files dropped into chat. Created if missing.")
+			.addText((text) =>
+				text
+					.setPlaceholder("hydrate-chats/files")
+					.setValue(this.plugin.settings.attachmentsFolder)
+					.onChange(async (value) => {
+						this.plugin.settings.attachmentsFolder = resolveAttachmentsFolder(value);
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
 			.setName("Stream responses")
 			.setDesc(
 				"Show the agent's reply as it is generated instead of waiting for the full response.",
@@ -888,6 +903,7 @@ export class HydrateSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.mcpCustomPaths)
 					.onChange(async (value) => {
 						this.plugin.settings.mcpCustomPaths = value.trim();
+						this.plugin.mcpManager?.setCustomPaths(parseCustomPaths(value));
 						await this.plugin.saveSettings();
 					}),
 			);

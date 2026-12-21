@@ -54,6 +54,14 @@ Use any server that speaks the OpenAI chat completions API, such as Ollama, LM S
 - A large image is drawn smaller before it is sent: at most 2048 px on its longest side, and smaller again (down to 768 px) until it is under 1.5 MB. A PNG stays PNG when it fits; otherwise it is sent as JPEG. The agent is told the image was resized.
 - An image file or download over 20 MB is refused.
 
+### Attaching documents
+
+- Drag or paste any other file (PDF, Word, spreadsheet, text) into the chat and it shows as a 📎 pill. Click ✕ to remove it.
+- When you send, Hydrate copies the file into the **Attached files folder** (setting; default `hydrate-chats/files`, created if missing). A name already taken gets `-1`, `-2`, … added.
+- The file's bytes are not put into the message. The agent gets the vault path and a `file:///` disk path, and reads the file with a tool you have installed. A binary vault file attached as a pill (a PDF, or any file containing a NUL byte) is sent the same way.
+- A file over 50 MB is refused.
+- To let the agent read PDFs, Office files and more, add Microsoft's MarkItDown as an MCP server: command `uvx`, arguments `markitdown-mcp`. It needs [uv](https://docs.astral.sh/uv/) installed. The agent then converts the attached file with its `convert_to_markdown` tool.
+
 ### Tasks
 
 - **New task** (the pen button) starts a task and stops nothing. Several tasks run at once, with no limit.

@@ -4,6 +4,7 @@ import type { ChatTask } from "./chatTask";
 import { RegistryEntry } from "../../types"; // Added import
 import {
 	addMessageToChat,
+	renderDocumentPills,
 	renderFilePills as renderDomFilePills,
 	renderImagePreviews as renderDomImagePreviews,
 	setLoadingState as setDomLoadingState,
@@ -23,7 +24,16 @@ import {
 } from "./imageUtils";
 import { StoredImageAttachment } from "../../types";
 import { customImageRefusal } from "../../models";
-import { combineMessageContent, formatFileInjection } from "./chatPayload";
+import { combineMessageContent, formatFileReference } from "./chatPayload";
+import {
+	diskUriFor,
+	hasSendableContent,
+	saveDocumentToVault,
+	splitDroppedFiles,
+	tooLargeMessage,
+	vaultPillPayload,
+	withDocumentLines,
+} from "./attachedDocuments";
 
 // Define types for clarity if needed, e.g., for state or complex parameters
 
@@ -49,8 +59,10 @@ export const handleClear = (view: HydrateView): void => {
 	setDomTextContent(view, "");
 	// Attached FILES survive a chat clear on purpose: the file list always
 	// contains the selected note unless the user explicitly removes a pill.
-	// Images and captured selections are message-scoped, so they do clear.
+	// Images, dropped documents and captured selections are message-scoped,
+	// so they do clear.
 	view.attachedImages = [];
+	view.attachedDocuments = [];
 	view.capturedSelections = [];
 	renderDomFilePills(view);
 	renderDomImagePreviews(view);
@@ -113,18 +125,44 @@ async function handleImageDrop(
 }
 
 /**
- * Handles paste events to capture images from clipboard.
+ * Attaches dropped or pasted non-image files as document pills. Files over
+ * the size limit are refused with a message; none is dropped silently.
+ */
+function attachDocuments(
+	view: HydrateView,
+	task: ChatTask,
+	documents: File[],
+	tooLarge: File[],
+): void {
+	for (const file of tooLarge) {
+		addMessageToChat(view, task, "system", tooLargeMessage(file.name), true);
+	}
+	if (documents.length > 0) {
+		view.attachedDocuments.push(...documents);
+		renderDocumentPills(view);
+		devLog.debug(`Attached ${documents.length} document(s)`);
+	}
+}
+
+/**
+ * Handles paste events to capture images and other files from the clipboard.
  */
 export const handlePaste = async (view: HydrateView, event: ClipboardEvent): Promise<void> => {
 	if (!event.clipboardData) return;
 
 	const imageFiles = extractImagesFromDataTransfer(event.clipboardData);
-	if (imageFiles.length === 0) return;
+	const { documents, tooLarge } = splitDroppedFiles(
+		Array.from(event.clipboardData.files ?? []),
+	);
+	if (imageFiles.length === 0 && documents.length === 0 && tooLarge.length === 0) {
+		return;
+	}
 
-	// Prevent default paste behavior for images
+	// Prevent default paste behavior for files
 	event.preventDefault();
 	const task = view.shownTask;
-	if (refuseImages(view, task)) return;
+	attachDocuments(view, task, documents, tooLarge);
+	if (imageFiles.length === 0 || refuseImages(view, task)) return;
 
 	const { attachments, errors } = await processImageFiles(imageFiles);
 
@@ -167,10 +205,33 @@ export const handleDrop = async (view: HydrateView, event: DragEvent): Promise<v
 		return;
 	}
 
-	// Check for image files first
+	// OS files: images go to the image pipeline, anything else becomes a
+	// document pill. A note dragged from the file explorer carries no File
+	// objects and falls through to path handling.
 	const imageFiles = extractImagesFromDataTransfer(event.dataTransfer);
-	if (imageFiles.length > 0) {
-		await handleImageDrop(view, task, imageFiles);
+	const files = Array.from(event.dataTransfer.files ?? []);
+	// A Finder folder arrives as a File with no usable content; refuse it by name.
+	const folderIndexes = new Set<number>();
+	Array.from(event.dataTransfer.items ?? [])
+		.filter((item) => item.kind === "file")
+		.forEach((item, i) => {
+			if (item.webkitGetAsEntry?.()?.isDirectory) folderIndexes.add(i);
+		});
+	const folders = files.filter((_, i) => folderIndexes.has(i));
+	for (const folder of folders) {
+		addMessageToChat(view, task, "system", `${folder.name} is a folder and was not attached.`, true);
+	}
+	const { documents, tooLarge } = splitDroppedFiles(
+		files.filter((_, i) => !folderIndexes.has(i)),
+	);
+	if (folders.length > 0 && imageFiles.length === 0 && documents.length === 0 && tooLarge.length === 0) {
+		return;
+	}
+	if (imageFiles.length > 0 || documents.length > 0 || tooLarge.length > 0) {
+		attachDocuments(view, task, documents, tooLarge);
+		if (imageFiles.length > 0) {
+			await handleImageDrop(view, task, imageFiles);
+		}
 		return;
 	}
 
@@ -356,6 +417,8 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 	// The images this message sends, taken before the first await. The
 	// input's image list is pane-wide; only these leave it when the run ends.
 	const sentImages = [...view.attachedImages];
+	// Same for dropped documents: only these leave the pane-wide list.
+	const sentDocuments = [...view.attachedDocuments];
 
 	// --- Handle /create-view command ---
 	if (isCreateViewCommand(originalMessageContent)) {
@@ -531,8 +594,13 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 			try {
 				const file = view.app.vault.getAbstractFileByPath(filePath);
 				if (file instanceof TFile) {
-					const content = await view.app.vault.read(file);
-					fileContentsToSend += formatFileInjection(filePath, content);
+					// Binary files (by extension, or a NUL byte in the
+					// text) go as a reference block, never as bytes.
+					fileContentsToSend += await vaultPillPayload(
+						filePath,
+						() => view.app.vault.read(file),
+						() => diskUriFor(view.app, filePath),
+					);
 					// Add to registry ONLY if we have a convo ID (won't have one on the very first send)
 					if (registryKey) {
 						task.sentFileContentRegistry.add(registryKey);
@@ -552,6 +620,51 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 	}
 	// --- End Step 4 ---
 
+	// --- Step 4b: Save dropped documents and reference them ---
+	const reserved = new Set<string>();
+	const savedDocuments: File[] = [];
+	const savedPaths: string[] = [];
+	if (sentDocuments.length > 0) {
+		// These documents belong to this send now: take them off the
+		// pane-wide list before the first await so another send cannot
+		// pick them up while they save.
+		view.attachedDocuments = view.attachedDocuments.filter(
+			(doc) => !sentDocuments.includes(doc),
+		);
+		renderDocumentPills(view);
+	}
+	for (const doc of sentDocuments) {
+		try {
+			const vaultPath = await saveDocumentToVault(
+				view.app,
+				doc,
+				view.plugin.settings.attachmentsFolder,
+				reserved,
+			);
+			fileContentsToSend += formatFileReference(
+				vaultPath,
+				diskUriFor(view.app, vaultPath),
+			);
+			savedDocuments.push(doc);
+			savedPaths.push(vaultPath);
+		} catch (error) {
+			const msg = error instanceof Error ? error.message : "Unknown error";
+			new Notice(`Failed to save ${doc.name}: ${msg}`);
+		}
+	}
+	if (sentDocuments.length > 0) {
+		// Failed saves go back on the list as pills.
+		const failedDocuments = sentDocuments.filter(
+			(doc) => !savedDocuments.includes(doc),
+		);
+		view.attachedDocuments = [...failedDocuments, ...view.attachedDocuments];
+		renderDocumentPills(view);
+		devLog.debug(
+			`Saved ${savedDocuments.length} document(s); ${sentDocuments.length - savedDocuments.length} failed`,
+		);
+	}
+	// --- End Step 4b ---
+
 	// --- Step 5: Construct final payload ---
 	const combinedPayload = combineMessageContent(
 		payloadContent,
@@ -561,7 +674,15 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 	// --- END: Corrected Payload Construction ---
 
 	// --- START: Apply diff for conditional send and user message ---
-	if (currentAttachedFiles.length === 0 && !originalMessageContent) return;
+	if (
+		!hasSendableContent(
+			originalMessageContent,
+			currentAttachedFiles.length,
+			savedDocuments.length,
+		)
+	) {
+		return;
+	}
 
 	// Save images to vault for persistent storage (chat history)
 	let storedImages: StoredImageAttachment[] = [];
@@ -585,8 +706,11 @@ export const handleSend = async (view: HydrateView): Promise<void> => {
 		view,
 		task,
 		"user",
-		originalMessageContent ||
-			`(Sent with ${currentAttachedFiles.length} attached file(s))`,
+		withDocumentLines(
+			originalMessageContent ||
+				`(Sent with ${currentAttachedFiles.length + savedDocuments.length} attached file(s))`,
+			savedPaths,
+		),
 		false,
 		undefined,
 		storedImages.length > 0

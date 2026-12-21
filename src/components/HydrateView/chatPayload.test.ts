@@ -3,6 +3,7 @@ import { MAX_ATTACHED_FILE_CHARS } from "../../toolOutputLimits";
 import {
 	combineMessageContent,
 	formatFileInjection,
+	formatFileReference,
 } from "./chatPayload";
 
 describe("formatFileInjection", () => {
@@ -69,5 +70,23 @@ describe("combineMessageContent", () => {
 	it("prepends rules even when the original message is empty", () => {
 		const rules = "\n\n--- Begin Applied Rule: r1 ---\nDo the thing\n--- End Applied Rule: r1 ---\n";
 		expect(combineMessageContent("", rules, "")).toBe(rules);
+	});
+});
+
+describe("formatFileReference", () => {
+	it("emits the exact block with a disk path", () => {
+		expect(formatFileReference("hydrate-chats/files/r.pdf", "file:///v/r.pdf")).toBe(
+			"\n\n--- Attached File: hydrate-chats/files/r.pdf ---\n" +
+				"Disk path: file:///v/r.pdf\n" +
+				"This file is not inlined. Read it with an installed tool (for example an MCP document converter) using the disk path.\n" +
+				"--- End Attached File ---",
+		);
+	});
+
+	it("omits the Disk path line and points at the vault path when no URI exists", () => {
+		const out = formatFileReference("hydrate-chats/files/r.pdf", null);
+		expect(out).not.toContain("Disk path:");
+		expect(out).toContain("using the vault path.\n--- End Attached File ---");
+		expect(out).not.toContain("using the disk path");
 	});
 });

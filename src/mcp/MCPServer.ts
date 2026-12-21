@@ -11,6 +11,32 @@ import {
 } from "./MCPServerConfig";
 import { devLog } from "../utils/logger";
 
+/** Splits the "Custom path" setting (comma-separated) into directories. */
+export function parseCustomPaths(raw: string): string[] {
+	return raw
+		.split(",")
+		.map((p) => p.trim())
+		.filter((p) => p.length > 0);
+}
+
+/** The environment a stdio server starts with: custom paths go ahead of PATH; the server's own env wins. */
+export function buildStdioEnv(
+	baseEnv: Record<string, string | undefined>,
+	customPaths: string[],
+	configEnv: Record<string, string> | undefined,
+): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(baseEnv)) {
+		if (value !== undefined) env[key] = value;
+	}
+	if (customPaths.length > 0) {
+		const current = env.PATH ?? "";
+		env.PATH = customPaths.join(":") + (current ? ":" + current : "");
+	}
+	if (configEnv) Object.assign(env, configEnv);
+	return env;
+}
+
 /**
  * Events emitted by MCPServer
  */
@@ -42,9 +68,10 @@ export class MCPServer extends EventEmitter {
 	private startupTimeout: number | null = null;
 	private shutdownTimeout: number | null = null;
 	private restartDelay: number | null = null;
-	private customPaths: string[] = [];
+	// Read at each start, so a changed "Custom path" setting applies without a reload.
+	private getCustomPaths: () => string[];
 
-	constructor(config: Partial<MCPServerConfig>, customPaths?: string[]) {
+	constructor(config: Partial<MCPServerConfig>, customPaths?: () => string[]) {
 		super();
 
 		// Validate configuration
@@ -56,10 +83,15 @@ export class MCPServer extends EventEmitter {
 		}
 
 		this.config = MCPServerConfigValidator.withDefaults(config);
-		this.customPaths = customPaths || [];
+		this.getCustomPaths = customPaths ?? (() => []);
 		this.stats = this.initializeStats();
 
 		this.setupEventHandlers();
+	}
+
+	/** The environment a stdio start uses now, with the current custom paths. */
+	stdioEnv(): Record<string, string> {
+		return buildStdioEnv(process.env, this.getCustomPaths(), this.config.env);
 	}
 
 	/**
@@ -127,32 +159,10 @@ export class MCPServer extends EventEmitter {
 					: new HttpTransport(url, this.config.transport.headers ?? {});
 				this.client = new MCPClient(transport);
 			} else {
-				const envVars: Record<string, string> = {};
-
-				// Add process environment variables (filter out undefined)
-				for (const [key, value] of Object.entries(process.env)) {
-					if (value !== undefined) {
-						envVars[key] = value;
-					}
-				}
-
-				// Add custom paths to PATH environment variable
-				if (this.customPaths.length > 0) {
-					const currentPath = envVars.PATH || process.env.PATH || "";
-					const newPaths = this.customPaths.join(":");
-					envVars.PATH =
-						newPaths + (currentPath ? ":" + currentPath : "");
-				}
-
-				// Add config environment variables (these are already strings)
-				if (this.config.env) {
-					Object.assign(envVars, this.config.env);
-				}
-
 				const transport = new StdioTransport(
 					this.config.command,
 					this.config.args,
-					envVars,
+					this.stdioEnv(),
 				);
 				this.client = new MCPClient(transport);
 			}

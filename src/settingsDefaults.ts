@@ -49,6 +49,8 @@ export const DEFAULT_CONVERSATION_RULE: RuleEntry = {
 };
 // --- End Default Rule Content ---
 
+const DEFAULT_ATTACHMENTS_FOLDER = "hydrate-chats/files";
+
 export const DEFAULT_SETTINGS: HydratePluginSettings = {
 	developmentPath: "", // <<< ADDED default empty developmentPath set dynamically
 	registryEntries: [], // Existing initialization
@@ -75,6 +77,7 @@ export const DEFAULT_SETTINGS: HydratePluginSettings = {
 	enableStreaming: true,
 
 	enableMemories: true,
+	attachmentsFolder: DEFAULT_ATTACHMENTS_FOLDER,
 	memoryLastUsed: {},
 	modelTokenLimits: {},
 
@@ -95,6 +98,12 @@ export const DEFAULT_SETTINGS: HydratePluginSettings = {
 
 	providerModels: {},
 };
+
+/** Trim, turn backslashes into `/`, drop leading/trailing slashes, collapse `//`; empty → default. */
+export function resolveAttachmentsFolder(raw: string): string {
+	const cleaned = raw.trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "").trim();
+	return cleaned === "" ? DEFAULT_ATTACHMENTS_FOLDER : cleaned;
+}
 
 function hasHostId(data: unknown): boolean {
 	if (typeof data !== "object" || data === null) return false;
@@ -141,6 +150,10 @@ export function normalizeSettings(raw: unknown): HydratePluginSettings {
 		{},
 		defaultsBase,
 		(raw ?? {}) as Partial<HydratePluginSettings>,
+	);
+
+	settings.attachmentsFolder = resolveAttachmentsFolder(
+		typeof settings.attachmentsFolder === "string" ? settings.attachmentsFolder : "",
 	);
 
 	// Drop settings for the retired Hydrate backend and licensing.

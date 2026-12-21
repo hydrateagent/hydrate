@@ -524,14 +524,6 @@ export function renderFilePills(view: HydrateView): void {
 	}
 
 	filePillsContainer.empty();
-	if (attachedFiles.length === 0) {
-		filePillsContainer.addClass("hydrate-file-pills-hidden");
-		filePillsContainer.removeClass("hydrate-file-pills-visible");
-		return;
-	}
-
-	filePillsContainer.addClass("hydrate-file-pills-visible");
-	filePillsContainer.removeClass("hydrate-file-pills-hidden");
 
 	attachedFiles.forEach((filePath) => {
 		const pill = filePillsContainer.createDiv({
@@ -551,6 +543,48 @@ export function renderFilePills(view: HydrateView): void {
 			removeEventHandlerFilePill(view, filePath),
 		);
 	});
+
+	// Draws the pane-wide document pills and sets the container's visibility.
+	renderDocumentPills(view);
+}
+
+/**
+ * Renders one pill per dropped document (view.attachedDocuments) after the
+ * vault-file pills in filePillsContainer, replacing any it drew before.
+ * Shows the container while either list has a pill.
+ */
+export function renderDocumentPills(view: HydrateView): void {
+	const container = view.filePillsContainer;
+	if (!container) return;
+
+	container
+		.querySelectorAll(".hydrate-document-pill")
+		.forEach((el) => el.remove());
+
+	view.attachedDocuments.forEach((file) => {
+		const pill = container.createDiv({
+			cls: "hydrate-file-pill hydrate-document-pill",
+		});
+		pill.createSpan({
+			text: `📎 ${file.name}`,
+			cls: "hydrate-pill-text",
+		});
+		const removeBtn = pill.createEl("button", {
+			text: "✕",
+			cls: "hydrate-pill-remove",
+		});
+		removeBtn.addEventListener("click", () => {
+			view.attachedDocuments = view.attachedDocuments.filter(
+				(f) => f !== file,
+			);
+			renderDocumentPills(view);
+		});
+	});
+
+	const visible =
+		view.shownTask.attachedFiles.length + view.attachedDocuments.length > 0;
+	container.toggleClass("hydrate-file-pills-visible", visible);
+	container.toggleClass("hydrate-file-pills-hidden", !visible);
 }
 
 /**
