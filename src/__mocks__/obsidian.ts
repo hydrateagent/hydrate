@@ -16,6 +16,12 @@ export class TFile extends TAbstractFile {
 
 export class TFolder extends TAbstractFile {}
 
+export class FileSystemAdapter {
+	getFullPath(p: string): string {
+		return p;
+	}
+}
+
 export class Notice {
 	constructor(_message?: string, _timeout?: number) {}
 }
@@ -40,4 +46,15 @@ export function requestUrl(): never {
 	throw new Error(
 		"requestUrl is not available under vitest — inject a fake requester",
 	);
+}
+
+/** Calls the wrapped function at once; enough for code that only needs a debouncer to exist. */
+export function debounce<T extends unknown[]>(fn: (...args: T) => unknown) {
+	const wrapped = (...args: T) => {
+		fn(...args);
+		return wrapped;
+	};
+	wrapped.cancel = () => wrapped;
+	wrapped.run = () => undefined;
+	return wrapped;
 }

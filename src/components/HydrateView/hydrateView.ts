@@ -75,6 +75,8 @@ export class HydrateView extends ItemView {
 	textInput: HTMLTextAreaElement;
 	filePillsContainer: HTMLDivElement;
 	public attachedImages: ImageAttachment[] = [];
+	/** Dropped or pasted non-image files, saved to the vault on send. Pane-wide, like attachedImages. */
+	public attachedDocuments: File[] = [];
 	sendButton: HTMLButtonElement;
 	stopButton: HTMLButtonElement;
 	initialFilePathFromState: string | null = null;
@@ -1334,11 +1336,12 @@ export class HydrateView extends ItemView {
 	 * already on it.
 	 */
 	private handleNewChat(): void {
-		// Start clean: the input, captured selections and images are the
-		// previous chat's.
+		// Start clean: the input, captured selections, images and documents
+		// are the previous chat's.
 		this.textInput.value = "";
 		this.capturedSelections = [];
 		this.attachedImages = [];
+		this.attachedDocuments = [];
 		renderImagePreviews(this);
 
 		const shown = this.shownTask;

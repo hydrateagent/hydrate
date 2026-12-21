@@ -44,6 +44,7 @@ import type { ApiKeys } from "./agent/llm/providers";
 
 // MCP imports
 import { MCPServerManager, MCPConfigStorage } from "./mcp/MCPServerManager";
+import { parseCustomPaths } from "./mcp/MCPServer";
 import { ViewLoader } from "./ViewLoader";
 import { MCPServerConfig, MCPServerStatus } from "./mcp/MCPServerConfig";
 import { devLog } from "./utils/logger";
@@ -107,6 +108,8 @@ export interface HydratePluginSettings {
 	enableStreaming: boolean;
 
 	enableMemories: boolean;
+	// Vault folder that receives files dropped into chat.
+	attachmentsFolder: string;
 	// Record<memory file path, epoch-ms of last readFile of that path> — the
 	// LRU signal buildMemoryIndex uses to decide eviction order.
 	memoryLastUsed: Record<string, number>;
@@ -218,11 +221,9 @@ export default class HydratePlugin extends Plugin {
 
 			// Set custom paths from settings
 			if (this.settings.mcpCustomPaths) {
-				const paths = this.settings.mcpCustomPaths
-					.split(",")
-					.map((p) => p.trim())
-					.filter((p) => p.length > 0);
-				this.mcpManager.setCustomPaths(paths);
+				this.mcpManager.setCustomPaths(
+					parseCustomPaths(this.settings.mcpCustomPaths),
+				);
 			}
 
 			// Debug: Check what MCP servers are in settings
